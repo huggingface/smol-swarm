@@ -188,7 +188,8 @@ def generate(cells, root, dry_run):
             try:
                 run_cell(cell, output, destination, timeout=timeout, resume=True, evaluation=False)
             except ControllerBusy as error:
-                raise SystemExit(str(error)) from None
+                previous = f" Failed tasks: {', '.join(failed)}." if failed else ""
+                raise SystemExit(f"Stopped at {task}. {error}{previous}") from None
             except Exception as error:  # noqa: BLE001 - isolate each paid cell, report failures at exit
                 logger.error("Generation failed for %s (%s)", task, type(error).__name__)
                 failed.append(task)

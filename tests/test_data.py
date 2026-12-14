@@ -768,3 +768,19 @@ def test_task_overrides_require_tasks_first(monkeypatch, capsys, option):
     with pytest.raises(SystemExit):
         run.main()
     assert "require --tasks" in capsys.readouterr().err
+
+
+def test_generation_busy_preserves_failed_tasks(monkeypatch, tmp_path):
+    launch = Mock(
+        side_effect=[
+            ValueError("failed"),
+            run.ControllerBusy("Controller busy. Registered swarms: prior"),
+        ]
+    )
+    monkeypatch.setattr(run, "run_cell", launch)
+    cells = run.plan(["bad", "blocked", "later"], "alice", "a" * 40)
+    with pytest.raises(
+        SystemExit, match="Stopped at blocked.*Controller busy.*prior.*Failed tasks: bad"
+    ):
+        run.generate(cells, tmp_path, False)
+    assert launch.call_count == 2

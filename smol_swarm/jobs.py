@@ -19,7 +19,7 @@ from filelock import FileLock, Timeout
 from huggingface_hub import HfApi
 from huggingface_hub.errors import BucketNotFoundError
 from legion import export, voting
-from legion.client import Client
+from legion.client import Client, ClientError
 from legion.harbor.spec import Agents, Spec, compile_spec
 
 from smol_swarm import rows
@@ -97,6 +97,31 @@ class ControllerBusy(RuntimeError):
     """Legion reserves type names across all swarms on a controller."""
 
 
+def busy_message(swarms):
+    names = ", ".join(s["swarm"] for s in swarms)
+    detail = (
+        f"Registered swarms: {names}. Use 'legion stop NAME --delete' only for a confirmed stale swarm."
+        if names
+        else "Another local launcher holds the lock."
+    )
+    return f"Controller busy. {detail} Use a separate LEGION_URL and network group for each concurrent run."
+
+
+def delete_swarm(client, name):
+    """DELETE starts a drain. The type stays reserved until the swarm disappears."""
+    client.delete(name)
+    deadline = time.monotonic() + 600
+    while any(s["swarm"] == name for s in client.swarms()):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            # Keep the paid export. The next launch will still refuse a busy controller.
+            logger.warning(
+                "Swarm %s still registered after 10 minutes. Check legion status %s", name, name
+            )
+            return
+        time.sleep(min(5, remaining))
+
+
 def launch(cell, output, timeout):
     """Launch once, retain redacted exports, and release only this cell's compute."""
     controller = urlsplit(os.getenv("LEGION_URL", ""))
@@ -113,15 +138,18 @@ def launch(cell, output, timeout):
     lock_dir = Path.home() / ".cache/smol-swarm"
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock = FileLock(lock_dir / f"{key}.lock", timeout=0)
-    busy = "Controller busy. Use a separate LEGION_URL and network group for each concurrent run."
+    client = Client()
     try:
         lock.acquire()
     except Timeout:
-        raise ControllerBusy(busy) from None
+        try:
+            swarms = client.swarms()
+        except ClientError:
+            swarms = []
+        raise ControllerBusy(busy_message(swarms)) from None
     try:
-        client = Client()
-        if client.swarms():
-            raise ControllerBusy(busy)
+        if swarms := client.swarms():
+            raise ControllerBusy(busy_message(swarms))
         launch_isolated(client, cell, output, timeout)
     finally:
         lock.release()
@@ -163,7 +191,7 @@ def launch_isolated(client, cell, output, timeout):
         finally:
             try:
                 if any(s["swarm"] == name for s in client.swarms()):
-                    client.delete(name)
+                    delete_swarm(client, name)
                 else:
                     client.stop_servers(name)
             finally:

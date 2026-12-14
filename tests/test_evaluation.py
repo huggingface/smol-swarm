@@ -19,6 +19,11 @@ from scripts.plot_results import aggregate, load, render
 from smol_swarm import ROOT, jobs
 
 
+@pytest.fixture(autouse=True)
+def isolated_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+
 @pytest.fixture
 def team():
     return substitute(
@@ -181,7 +186,9 @@ def test_runtime_separate_from_exports(hub, monkeypatch):
 def test_release_on_error(monkeypatch, team, tmp_path, hub, caplog):
     client = Mock()
     client.swarms.side_effect = lambda: (
-        [{"swarm": client.swarm.call_args.args[0]}] if client.swarm.called else []
+        [{"swarm": client.swarm.call_args.args[0]}]
+        if client.swarm.called and not client.delete.called
+        else []
     )
     client.swarm.side_effect = RuntimeError("controller failure")
     monkeypatch.setenv("LEGION_URL", "https://test--7860.hf.jobs")
@@ -658,7 +665,6 @@ def test_concurrent_controllers(monkeypatch, team, tmp_path, hub):
     client = Mock()
     client.swarms.return_value = []
     monkeypatch.setattr(jobs, "Client", lambda: client)
-    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LEGION_URL", "https://one--7860.hf.jobs")
 
     def run(*args):
@@ -674,10 +680,12 @@ def test_concurrent_controllers(monkeypatch, team, tmp_path, hub):
     monkeypatch.setattr(jobs, "launch_isolated", run)
     jobs.launch(team, tmp_path, 1)
     # A different host can already own this controller after the local lock is released.
-    client.swarms.return_value = [{"swarm": "elsewhere"}]
-    with pytest.raises(jobs.ControllerBusy, match="LEGION_URL"):
+    client.swarms.return_value = [{"swarm": "elsewhere"}, {"swarm": "another"}]
+    with pytest.raises(
+        jobs.ControllerBusy, match="elsewhere, another.*legion stop NAME --delete.*LEGION_URL"
+    ):
         jobs.launch(team, tmp_path, 1)
-    assert client.swarms.call_count == 3
+    assert client.swarms.call_count == 4
     hub.create_bucket.assert_not_called()
     client.delete.assert_not_called()
 
@@ -728,3 +736,42 @@ def test_resume_keeps_vote_setting(team, tmp_path, monkeypatch, vote):
         jobs.run_cell(cell, output, "destination", vote_enabled=not vote, resume=True)
     assert before == (output / "summary.json").read_bytes()
     shell.assert_called_once()
+
+
+def test_back_to_back_cells_wait_for_deletion(team, tmp_path, monkeypatch, hub):
+    client = Mock()
+    monkeypatch.setenv("LEGION_URL", "https://test--7860.hf.jobs")
+    monkeypatch.setattr(jobs, "Client", lambda: client)
+    monkeypatch.setattr(jobs, "subprocess", SimpleNamespace(run=Mock()))
+    monkeypatch.setattr(jobs, "remove_board", Mock())
+    monkeypatch.setattr(jobs.export, "Bucket", Mock())
+    monkeypatch.setattr(jobs.export, "export", Mock())
+    monkeypatch.setattr(jobs, "wait_for_trials", lambda *_: {"mode": "team"})
+    monkeypatch.setattr(
+        jobs,
+        "uuid4",
+        Mock(side_effect=[SimpleNamespace(hex="a" * 16), SimpleNamespace(hex="b" * 16)]),
+    )
+    first = [{"swarm": "smol-" + "a" * 16}]
+    second = [{"swarm": "smol-" + "b" * 16}]
+    client.swarms.side_effect = [[], first, first, first, first, [], [], second, []]
+    sleep = Mock()
+    monkeypatch.setattr(jobs.time, "sleep", sleep)
+    jobs.launch(team, tmp_path / "one", 60)
+    assert sleep.call_count == 3
+    jobs.launch(team, tmp_path / "two", 60)
+    assert [c.args[0] for c in client.delete.call_args_list] == [
+        first[0]["swarm"],
+        second[0]["swarm"],
+    ]
+
+
+def test_stalled_deletion_is_bounded(monkeypatch, caplog):
+    client = Mock()
+    client.swarms.return_value = [{"swarm": "stuck"}]
+    clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 599, 600]), sleep=Mock())
+    monkeypatch.setattr(jobs, "time", clock)
+    jobs.delete_swarm(client, "stuck")
+    client.delete.assert_called_once_with("stuck")
+    clock.sleep.assert_called_once_with(1)
+    assert "legion status stuck" in caplog.text
