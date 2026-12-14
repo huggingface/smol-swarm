@@ -15,11 +15,11 @@ MAX_LENGTH = 131072
 BOARD = re.compile(r"\bmessage_board\.(?:read|post|wait)\b")
 
 
-def rejection(row, encode, limit=MAX_LENGTH, *, settings=None):
+def rejection(row, encode, limit=MAX_LENGTH, *, settings=None, require_board=True):
     """Return the first exclusion reason, or None to retain the complete trajectory."""
     if row["failed"]:
         return "failed_trial"
-    if (
+    if row.get("grader") != "harbor" and (
         not row.get("problem", "").strip()
         or row.get("answer") is None
         or not str(row["answer"]).strip()
@@ -45,7 +45,7 @@ def rejection(row, encode, limit=MAX_LENGTH, *, settings=None):
         return "repetition"
     if not row["agent_correct"]:
         return "incorrect_agent"
-    if not any(
+    if require_board and not any(
         BOARD.search(json.dumps(call["function"]))
         for m in actions
         for call in m.get("tool_calls", [])
@@ -62,11 +62,11 @@ def rejection(row, encode, limit=MAX_LENGTH, *, settings=None):
     return None
 
 
-def encoder():
+def encoder(model=BENCHMARKS["model"], revision=BENCHMARKS["revision"]):
     from transformers import AutoTokenizer
     from trl.chat_template_utils import get_training_chat_template
 
-    tokenizer = AutoTokenizer.from_pretrained(BENCHMARKS["model"], revision=BENCHMARKS["revision"])
+    tokenizer = AutoTokenizer.from_pretrained(model, revision=revision)
     template = get_training_chat_template(tokenizer, require_prefix_preservation=False)
     return lambda chat, tools: tokenizer.apply_chat_template(
         chat,
@@ -83,16 +83,29 @@ def main():
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-length", type=int, default=MAX_LENGTH)
+    parser.add_argument("--model", help="Training tokenizer on the Hub")
+    parser.add_argument("--model-revision")
+    parser.add_argument(
+        "--allow-no-board", action="store_true", help="Allow other collaboration tools"
+    )
     args = parser.parse_args()
-    if not 0 < args.max_length <= MAX_LENGTH:
-        parser.error("Maximum length must be between 1 and 131072")
+    if bool(args.model) != bool(args.model_revision):
+        parser.error("Supply both --model and --model-revision")
+    if args.max_length < 1:
+        parser.error("Maximum length must be positive")
     settings = defaults()
-    encode = encoder()
+    encode = encoder(args.model, args.model_revision) if args.model else encoder()
     counts = Counter()
 
     def retained():
         for row in rows(args.input):
-            reason = rejection(row, encode, args.max_length, settings=settings)
+            reason = rejection(
+                row,
+                encode,
+                args.max_length,
+                settings=settings,
+                require_board=not args.allow_no_board,
+            )
             counts[reason or "kept"] += 1
             if not reason:
                 yield row

@@ -18,17 +18,38 @@ from huggingface_hub import HfApi
 from huggingface_hub.errors import BucketNotFoundError
 from legion import export, voting
 from legion.client import Client
-from legion.harbor.spec import Spec, compile_spec
+from legion.harbor.spec import Agents, Spec, compile_spec
 
 from smol_swarm import rows
 
 logger = logging.getLogger(__name__)
 
 
+def resolve_paths(cell, path):
+    """Preserve paths relative to a Legion YAML when launching from a temporary directory."""
+
+    def resolve(block, *fields):
+        for field in fields:
+            if block.get(field):
+                block[field] = str((path.parent / Path(block[field]).expanduser()).resolve())
+
+    resolve(cell, "team_file", "tools_dir", "resources_dir")
+    roles = cell.get("agents", {}).get("roles") or {}
+    for block in [cell, *roles.values()]:
+        resolve(block, "role_file")
+        loop = block.get("loop") or {}
+        for prompt in [loop, loop.get("final") or {}]:
+            if prompt.get("prompt_file"):
+                source = path.parent / Path(prompt.pop("prompt_file")).expanduser()
+                prompt["prompt"] = source.read_text()
+
+
 def validate(cell):
     """Use the launcher's compiler, with an offline task manifest for preflight."""
     spec = Spec.model_validate(cell)
-    if spec.compute.kind != "hf-jobs" or spec.environment.backend != "hf-sandbox":
+    if spec.compute.kind != "hf-jobs" or any(
+        spec.backend_of(role) != "hf-sandbox" for role in spec.roles().values()
+    ):
         raise ValueError("Expected HF Jobs and HF Sandbox")
     return compile_spec(spec, {"name": spec.task.selector, "revision": spec.task.revision})
 
@@ -70,10 +91,13 @@ def launch(cell, output, timeout):
     cell = deepcopy(cell)
     cell["name"] = name
     board = None
-    if cell.get("resources"):
+    if "message_board" in (cell.get("resources") or {}):
         board = f"{cell['namespace']}/{name}"
         check_board_available(board)
-        cell["resources"]["message_board"]["space_id"] = board
+        cell["resources"]["message_board"] = {
+            **(cell["resources"]["message_board"] or {}),
+            "space_id": board,
+        }
     validate(cell)
     # Legion writes live sessions to bucket_id before the export scrubber runs.
     public_bucket = cell["bucket_id"]
@@ -140,6 +164,10 @@ def remove_board(board):
     api.delete_bucket(bucket)
 
 
+def agent_count(cell):
+    return len(Agents.model_validate(cell.get("agents", {})).roster())
+
+
 def trials(cell, output):
     """Require one last Trial per planned agent, independent of how it scored."""
     latest = {}
@@ -154,7 +182,7 @@ def trials(cell, output):
             latest[agent]["trial"]
         ):
             latest[agent] = row
-    if len(latest) != cell["agents"]["count"]:
+    if len(latest) != agent_count(cell):
         raise ValueError(f"Incomplete {task} export: missing Trial rows")
     return list(latest.values())
 
@@ -235,13 +263,22 @@ def checked_arms(cell, output, *, annotate=False):
         "parallel": ["S1", f"Pass@{count}", f"Vote@{count}", f"Select@{count}"],
         "serial": ["serial"],
     }[mode]
+    if not records[0].get("selector_configured") and not (cell.get("selector") or {}).get(
+        "enabled"
+    ):
+        expected = [arm for arm in expected if not arm.startswith("Select")]
     votes, timeout = trial_votes(records)
     if timeout:
         score_timeout(arms, expected, records, votes)
     elif mode == "parallel":
         vote = f"Vote@{count}"
         if not any(voting.canonical(a) for a, _ in votes):
-            arms[vote] = {**arms[f"Pass@{count}"], "accuracy": 0.0, "outcome": "no_answer"}
+            missing = any(ok for _, ok in votes)
+            arms[vote] = {
+                **arms[f"Pass@{count}"],
+                "accuracy": None if missing else 0.0,
+                "outcome": "unextractable_vote" if missing else "no_answer",
+            }
         elif vote in arms and arms[vote].get("accuracy") is None:
             try:
                 voting.vote_score(votes)
@@ -269,7 +306,12 @@ def checked_arms(cell, output, *, annotate=False):
             ):
                 raise ValueError(f"Incomplete {task} export for {arm}: invalid {field}")
     if annotate and any("outcome" in metrics for metrics in arms.values()):
-        path.write_text(json.dumps(summary, indent=2))
+        updated = json.dumps(summary, indent=2)
+        if path.read_text() != updated:
+            with tempfile.TemporaryDirectory(dir=output) as directory:
+                staged = Path(directory) / path.name
+                staged.write_text(updated)
+                staged.replace(path)
     return arms
 
 
@@ -309,7 +351,7 @@ def run_cell(
                 raise ValueError(f"Configuration changed for {output}")
             try:
                 if evaluation:
-                    return checked_arms(cell, output)
+                    return checked_arms(cell, output, annotate=True)
                 trials(cell, output)
                 return {}
             except (FileNotFoundError, ValueError, KeyError) as error:
@@ -321,7 +363,7 @@ def run_cell(
     if pending.exists():
         if json.loads((pending / "config.json").read_text()) != cell:
             raise ValueError(f"Configuration changed for {pending}")
-        arms = checked_arms(cell, work) if evaluation else {}
+        arms = checked_arms(cell, work, annotate=True) if evaluation else {}
     else:
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=".partial-") as staging:
             staged = Path(staging)

@@ -1,6 +1,12 @@
 # SmolSwarm
 
-Train a math policy from collaborating agents, then measure how collaboration changes accuracy, token use and latency. [Legion](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2) runs agents in HF Sandboxes and serves the model on HF Jobs. TRL fine-tunes [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) on an eight-GPU Job. Datasets, checkpoints and Bucket exports default to the account that owns `HF_TOKEN`. Set `HF_NAMESPACE` to override it.
+Train and evaluate your own multi-agent swarm on Hugging Face. Start with a Harbor task dataset and a model that can use tools.
+
+1. **Collect demonstrations.** [Legion](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2) runs the base model as a team in HF Sandboxes. Grade each agent with the task verifier, filter collaborative traces and publish training conversations.
+2. **Distill the swarm.** Fine-tune the same base model with TRL and FSDP2 on HF Jobs. Publish the checkpoint to the Hub and track training in Trackio.
+3. **Evaluate on held-out tasks.** Use Legion to compare the base and trained checkpoints as teams, independent agents and serial agents. Plot accuracy, output tokens and latency.
+
+The included **SmolSwarm-9B** example uses four [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) agents and two math benchmarks, AoPS Math and SmallMath. The task, model and training settings live in YAML.
 
 ![Training and evaluation workflow](assets/pipeline.svg)
 
@@ -13,7 +19,26 @@ uv sync --locked
 make dry-run
 ```
 
-Live runs incur charges and publish datasets (including reference answers), redacted trace and evaluation exports, model checkpoints and Trackio metrics by default. Use only inputs you can share publicly. Follow the [controller setup](data/README.md#deploy-a-controller) first. Use a small sample to check your quota and costs. A full suite runs three swarms per task per checkpoint.
+Writes default to the account that owns `HF_TOKEN`. Set `HF_NAMESPACE` to override it. Live runs incur charges and publish datasets (including reference answers), redacted trace and evaluation exports, model checkpoints and Trackio metrics by default. Use only inputs you can share publicly. Follow the [controller setup](data/README.md#deploy-a-controller) first. Use a small sample to check your quota and costs. A full suite runs three swarms per task per checkpoint.
+
+## Use your own tasks and model
+
+- Copy the [generation team](data/generate/team.yaml). Set `task.repo` and `task.revision` to your Harbor dataset and commit. Set `model`, `inference.revision`, the serving parameters and team size. [Generate from a task list](data/README.md#generate), grade the recorded rewards and filter with the same tokenizer used for training.
+- Copy [the SFT config](recipes/SmolSwarm-9B/sft/config_sft.yaml) to `recipes/YourModel/sft/config_sft.yaml`. Set the model revision, EOS token, context length, output paths and Hub ID. Check kernel support and disable `use_kernels` or `use_liger_kernel` for unsupported models. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
+- Add your held-out dataset and team spec to [benchmarks.yaml](evaluation/benchmarks.yaml). Use the [evaluation guide](evaluation/README.md) to run both checkpoints on the same tasks.
+
+With `MODEL` and `REVISION` set to your base model ID and Hub commit, preview the training Job from the repository root.
+
+```bash
+recipes/launch_sft.sh --dry-run \
+  --config recipes/YourModel/sft/config_sft.yaml \
+  --accelerate-config recipes/YourModel/fsdp2.yaml \
+  --model "$MODEL" --model-revision "$REVISION"
+```
+
+The launcher stages committed training code from `HEAD` or `GIT_REVISION` and copies any explicitly selected local YAML files. Keep secrets out of these files. Set `FLAVOR` to match the Accelerate process count and pass `--dataset-revision` to pin the Hub training split. Remove `--dry-run` to submit.
+
+## Worked example · SmolSwarm-9B
 
 ### 1. Generate training conversations
 
@@ -22,7 +47,7 @@ Prepare your own training problems and references using the [data guide](data/RE
 ```bash
 echo '{"task":"train-001","problem":"Find the least positive integer divisible by 8 and 12.","reference":"24"}' > problems.jsonl
 uv run python data/generate/run.py --problems problems.jsonl
-uv run python data/grade.py runs/traces --problems problems.jsonl --output runs/graded.jsonl
+uv run python data/grade.py runs/traces --reference problems.jsonl --output runs/graded.jsonl
 uv run python data/filter/clean_collab.py runs/graded.jsonl --output runs/clean.jsonl
 uv run python data/to_messages.py runs/clean.jsonl --output runs/chat.jsonl --push
 ```
@@ -37,7 +62,7 @@ recipes/launch_sft.sh --dry-run
 recipes/launch_sft.sh
 ```
 
-The launcher stages only the committed training files from `HEAD` in an HF Jobs volume. Set `GIT_REVISION` to choose another local Git revision, or pass `--dataset-revision` with a Hub dataset commit. The default Job uses `h200x8` for up to 48 hours and pushes a public `SmolSwarm-9B-SFT` model. Keep the process count at eight when overriding `FLAVOR`.
+The default Job uses `h200x8` for up to 48 hours and pushes a public `SmolSwarm-9B-SFT` model. Keep the process count at eight when overriding `FLAVOR`.
 
 The [SmolSwarm-9B SFT recipe](recipes/SmolSwarm-9B/sft/config_sft.yaml) trains for three epochs with bf16, SDPA, Liger SwiGLU, cosine decay from 1e-5 after 3% warmup, seed 42 and Trackio logging. Eight ranks × one sequence × four accumulation steps gives a global batch of 32. [FSDP2](recipes/accelerate_configs/fsdp2.yaml) shards each decoder layer across all GPUs and checkpoints activations. TRL supervises assistant tokens only, with no packing and a maximum length of 131,072.
 
@@ -49,14 +74,15 @@ Trackio publishes training metrics to the public `${HF_NAMESPACE}/smol-swarms-ex
 
 ### 3. Evaluate
 
-Start with one problem on each benchmark. See the [evaluation guide](evaluation/README.md) for the complete suite and figures.
+Start with one SmallMath problem. Omit `--benchmark smallmath` to include AoPS Math after configuring its judge. See the [evaluation guide](evaluation/README.md) for the complete suite and figures.
 
 ```bash
-uv run python scripts/run_eval_suite.py --limit 1
+uv run python scripts/run_eval_suite.py --benchmark smallmath --limit 1
 export HF_NAMESPACE="${HF_NAMESPACE:-$(uv run python -c 'from huggingface_hub import whoami; print(whoami()["name"])')}"
 model="$HF_NAMESPACE/SmolSwarm-9B-SFT"
 revision=$(uv run python -c 'from huggingface_hub import model_info; import sys; print(model_info(sys.argv[1]).sha)' "$model")
-uv run python scripts/run_eval_suite.py --label sft --model "$model" --revision "$revision" --limit 1
+uv run python scripts/run_eval_suite.py --benchmark smallmath --label sft --model "$model" --revision "$revision" --limit 1
+uv run python scripts/plot_results.py --benchmark smallmath --sft exports/smallmath/sft --output outputs/comparison.png
 ```
 
 | Benchmark | Tasks | Grading |

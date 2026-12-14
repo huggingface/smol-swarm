@@ -22,8 +22,11 @@ def defaults():
         ROOT / "data/generate/team.yaml",
         env={"HF_NAMESPACE": "offline", "BOARD_SPACE": "offline", "TRAIN_REVISION": "0" * 40},
     )
-    turns = spec.limits.agent_max_turns
-    budget = (
+    return {t["name"]: t for t in PI["tools"]}, turn_budget(spec.limits.agent_max_turns)
+
+
+def turn_budget(turns):
+    return (
         (
             f"You have a hard budget of {turns} model turns. "
             "Complete the task and provide your final answer within that budget."
@@ -31,7 +34,6 @@ def defaults():
         if turns
         else ""
     )
-    return {t["name"]: t for t in PI["tools"]}, budget
 
 
 def context(path, trajectory):
@@ -69,6 +71,8 @@ def training_example(row, *, chat=None, settings=None):
             0, {"role": "system", "content": text(row.get("system_prompt") or PI["system_prompt"])}
         )
     definitions, budget = settings or defaults()
+    if "agent_max_turns" in row:
+        budget = turn_budget(row["agent_max_turns"])
     if budget and budget not in chat[0]["content"]:
         chat[0]["content"] += "\n\n" + budget
     tools = definitions.copy()

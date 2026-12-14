@@ -1,5 +1,9 @@
 # Distill collaborative traces
 
+Run a Legion team on Harbor tasks in HF Sandboxes. Grade each agent, filter the traces and turn the retained conversations into a Hub dataset. The [SFT launcher](../README.md#use-your-own-tasks-and-model) trains the same model with TRL and FSDP2 on HF Jobs, then [Legion evaluation](../evaluation/README.md) measures the swarm on held-out tasks.
+
+Use a training pool split from evaluation before generation. The published example pool already has this split. The commands below run from the repository root.
+
 ## Deploy a controller
 
 Run from the repository root after `uv sync --locked`. Set secrets in your environment using your secret manager.
@@ -33,20 +37,45 @@ Each team deploys a unique **public board Space** because isolated agents must r
 
 ## Generate
 
+Copy [team.yaml](generate/team.yaml) to `runs/team.yaml`. Point `task.repo` and `task.revision` at an existing Harbor task dataset and commit. Edit the prompts, `model`, `inference.revision`, serving arguments, tool parser, `agents.count` and worker capacity for your model. Keep the namespace and bucket placeholders. The runner accepts fixed Legion teams on HF Jobs with HF Sandbox tasks. Each task runs independently.
+
+Put one task selector per line in `tasks.txt`, or use JSONL rows such as `{"task":"build-package"}`. Supply task names from the training split. The runner replaces `task.selector` for each task. You can also override the dataset with `--repo OWNER/DATASET --revision COMMIT`. This path reads existing tasks without uploading a task dataset.
+
+```bash
+uv run python data/generate/run.py --team runs/team.yaml --tasks tasks.txt --dry-run
+uv run python data/generate/run.py --team runs/team.yaml --tasks tasks.txt
+uv run python data/grade.py runs/traces --output runs/graded.jsonl
+uv run python data/filter/clean_collab.py runs/graded.jsonl --output runs/clean.jsonl \
+  --model "$MODEL" --model-revision "$REVISION"
+uv run python data/to_messages.py runs/clean.jsonl --output runs/chat.jsonl --push
+```
+
+Set `MODEL` and `REVISION` to your training tokenizer's Hub model ID and commit. Match `--max-length` to your training recipe. Use a fresh run directory for each configuration. The conversion step supports text trajectories from Pi and a TRL-compatible chat template with assistant masks.
+
+### SmolSwarm-9B answer-file example
+
 Start with the [quickstart commands](../README.md#1-generate-training-conversations). Each JSONL row contains a unique lowercase `task` slug (letters, digits and hyphens, starting with a letter, at most 31 characters), a `problem` string and a `reference` answer. Keep evaluation tasks separate. Choose fresh output paths for each run.
 
 `generate/run.py` writes Harbor tasks to your public `smol-swarm-tasks` dataset. References are public on the Hub and mounted only in the verifier environment during a Trial. The sandbox uses the public [image digest](../evaluation/benchmarks.yaml) embedded in the benchmark tasks. The runner pins the uploaded commit and expands [sweep.yaml](generate/sweep.yaml) once per problem. The pinned Legion sweep scheduler requires Slurm, so the runner submits each cell through `legion launch` on HF Jobs, one at a time. The [team](generate/team.yaml) shares a message board and uses four Qwen agents.
 
-The runner publishes redacted Harbor exports to `hf://buckets/${HF_NAMESPACE}/smol-swarm-traces/exports/<task-revision>/<task>` and saves a copy in `runs/traces/<task>`. New trace and evaluation buckets are public. Existing repositories and buckets retain their visibility. Generation retains every export with a Trial for each agent, so healthy teammates remain available for grading after a timeout. A failed sync leaves the validated export on disk for another upload. Generation continues after individual failures and reports failed task IDs at exit. Rerun with the same problems and output directory to skip tasks with a local `cell.json` or previously exported `index.jsonl`. Pick a fresh directory when changing the input data. To restore an export, use `hf buckets sync` with its printed bucket prefix and a fresh local directory.
+### Exports and recovery
+
+By default the runner publishes redacted Harbor exports to `hf://buckets/${HF_NAMESPACE}/smol-swarm-traces/exports/<task-revision>/<task>` and saves a copy in `runs/traces/<task>`. New trace and evaluation buckets are public. Existing repositories and buckets retain their visibility. Generation retains every export with a Trial for each agent, so healthy teammates remain available for grading after a timeout. A failed sync leaves the validated export on disk for another upload. Generation continues after individual failures and reports failed task IDs at exit. Rerun with the same problems and output directory to skip tasks with a local `cell.json` or previously exported `index.jsonl`. Pick a fresh directory when changing the input data. To restore an export, use `hf buckets sync` with its printed bucket prefix and a fresh local directory.
 
 ## Grade and filter
 
-1. `grade.py` reads each export's `index.jsonl` and latest ATIF trajectory per agent. It strips math delimiters, boxes, whitespace, numeric thousands separators and trailing punctuation, then checks exact equality and bounded numeric expressions with SymPy (fractions, decimals, arithmetic and square roots). Use `--judge MODEL_ID` for remaining mismatches. After transient retries, unsuccessful or ambiguous judge calls set `judge_failed` and count as incorrect. Answers over 8,192 characters and row errors such as HTTP 400 or 413 also set `judge_failed`. HTTP 401, 402, 403 and 404 stop grading immediately. Only a completed run replaces the output, using an atomic rename. Team correctness follows the selector, with strict majority as fallback.
-2. `filter/clean_collab.py` rejects failed Trials, missing problems or answers, malformed messages or tool pairs, missing dialogue, unfinished user turns, redacted content and three repeated assistant responses. A Trial fails on an agent exception or an unsuccessful agent outcome. A teammate’s failure alone leaves the Trial eligible. The relaxed collaboration rule keeps a correct agent with at least one board read, post or wait, even if the team answer was wrong. It requires a nonempty TRL assistant mask and at most 131,072 templated tokens.
-3. `to_messages.py` pairs tool calls and responses by ID. The training split contains `messages` and `tools`. Conversion and filtering use the same system prompt, tool schemas and Qwen training template. Empty splits stop before publication. Use `--push` to publish the public `smol-swarm-sft` dataset under configuration `clean_relaxed_collab`. Inspect samples and data rights before uploading.
+1. `grade.py` reads each export's `index.jsonl` and latest ATIF trajectory per agent. By default `--grader harbor` accepts a finite verifier reward of at least 1. Use `--min-reward` for partial credit. Missing grades fail. Tasks that produce code or files need no separate answer string. Team correctness follows the selector, with strict majority as fallback.
+2. `filter/clean_collab.py` rejects failed Trials, missing problems or answers in answer mode, malformed messages or tool pairs, missing dialogue, unfinished user turns, redacted content and three repeated assistant responses. A Trial fails on an agent exception or an unsuccessful agent outcome. A teammate’s failure alone leaves the Trial eligible. The relaxed collaboration rule keeps a correct agent with at least one board read, post or wait, even if the team answer was wrong. Use `--allow-no-board` for teams with other collaboration tools. The filter requires a nonempty TRL assistant mask and defaults to at most 131,072 templated tokens.
+3. `to_messages.py` pairs tool calls and responses by ID. The training split contains `messages` and `tools`. Conversion and filtering use the same system prompt, tool schemas and tokenizer training template. Empty splits stop before publication. Use `--push` to publish the public `smol-swarm-sft` dataset under configuration `clean_relaxed_collab`. Inspect samples and data rights before uploading.
+
+### Reference answers
+
+Passing `--reference problems.jsonl` (alias `--problems`) selects `--grader answer`. It uses the task IDs, problems and references from the example format. It checks exact equality after normalizing math wrappers, punctuation, thousands separators and spacing, then checks bounded numeric expressions with SymPy. It preserves spaces between digits.
+
+Use `--judge MODEL_ID` for remaining mismatches. After transient retries, unsuccessful or ambiguous calls set `judge_failed` and score zero. Answers over 8,192 characters and row errors such as HTTP 400 or 413 also set `judge_failed`. HTTP 401, 402, 403 and 404 stop grading immediately. Only a completed run replaces the output, using an atomic rename.
 
 The optional chat judge sends the problem, submitted answer and reference to the selected inference provider. Omit it for offline grading.
 
 ## Conversation context
 
-The leading ATIF system message, trajectory metadata or matching Pi session supplies the prompt. When absent, [pi.json](../smol_swarm/pi.json) provides the default prompt and built-in schemas from [Pi 1.5.0](https://github.com/earendil-works/pi/tree/v1.5.0) under its [MIT license](../smol_swarm/pi.LICENSE). The snapshot uses `createCodingToolDefinitions("/app")` and `buildSystemPrompt` with the tools’ snippets and guidelines. Harbor’s turn budget comes from `limits.agent_max_turns` and is appended once to recovered and fallback prompts. Only `read`, `bash`, `edit` and `write` are native Pi tools. Recorded declarations override their defaults. Agents use the board through `legion-tool` inside Bash, preserving the original command arguments. Pi notices become user context and compaction and branch summaries are excluded from assistant targets.
+The leading ATIF system message, trajectory metadata or matching Pi session supplies the prompt. When absent, [pi.json](../smol_swarm/pi.json) provides the default prompt and built-in schemas from [Pi 1.5.0](https://github.com/earendil-works/pi/tree/v1.5.0) under its [MIT license](../smol_swarm/pi.LICENSE). The snapshot uses `createCodingToolDefinitions("/app")` and `buildSystemPrompt` with the tools’ snippets and guidelines. The local `cell.json` supplies Harbor’s `limits.agent_max_turns`. For standalone exports without this marker, the fallback is the generation team YAML. The turn budget is appended once to recovered and fallback prompts. Only `read`, `bash`, `edit` and `write` are native Pi tools. Recorded declarations override their defaults. Agents use the board through `legion-tool` inside Bash, preserving the original command arguments. Pi notices become user context and compaction and branch summaries are excluded from assistant targets.

@@ -11,7 +11,9 @@ from transformers import AutoProcessor, AutoTokenizer, TrainerCallback
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
 from trl import SFTConfig, SFTTrainer
 
-from smol_swarm import BENCHMARKS, RECIPE, namespace
+from smol_swarm import BENCHMARKS, ROOT, namespace
+
+RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config_sft.yaml"
 
 
 def load_config(path, owner):
@@ -26,7 +28,10 @@ class CheckKernels(TrainerCallback):
     """Check actual per-layer dispatch after FSDP has placed the model on each GPU."""
 
     def on_train_begin(self, args, state, control, model, **kwargs):
-        if args.device.type != "cuda":
+        if (
+            args.device.type != "cuda"
+            or model.config.get_text_config().model_type != "qwen3_5_text"
+        ):
             return
         # FSDP's RAM-efficient loader may initially kernelize on CPU or meta.
         model.set_use_kernels(True, mode=Mode.TRAINING, device_map={"": args.device})
@@ -71,11 +76,14 @@ def main():
         parser.error("Supply --model-revision for a custom --model")
     owner = namespace()
     config = load_config(args.config, owner)
+    config.model_init_kwargs = config.model_init_kwargs or {}
     if args.model_revision:
         config.model_init_kwargs["revision"] = args.model_revision
-    revision = config.model_init_kwargs["revision"]
-    if int(os.environ.get("WORLD_SIZE", "1")) != 8:
-        parser.error("Use recipes/launch_sft.sh for the eight-process recipe")
+    revision = config.model_init_kwargs.get("revision")
+    if not revision:
+        parser.error("Supply --model-revision or model_init_kwargs.revision")
+    if int(os.environ.get("WORLD_SIZE", "1")) < 2:
+        parser.error("Use recipes/launch_sft.sh for distributed FSDP2 training")
     data = load_dataset(
         args.dataset or f"{owner}/smol-swarm-sft",
         args.dataset_config,
@@ -88,7 +96,7 @@ def main():
         args=config,
         train_dataset=data,
         processing_class=tokenizer,
-        callbacks=[CheckKernels()],
+        callbacks=[CheckKernels()] if config.model_init_kwargs.get("use_kernels") else [],
     )
     plugin = trainer.accelerator.state.fsdp_plugin
     if not plugin or plugin.fsdp_version != 2 or not plugin.activation_checkpointing:

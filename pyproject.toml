@@ -1,7 +1,7 @@
 [project]
 name = "smol-swarm"
 version = "0.1.0"
-description = "Train and evaluate collaborating math agents on Hugging Face"
+description = "Train and evaluate collaborating agents on Hugging Face"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "accelerate==1.16.0",

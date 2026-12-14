@@ -18,8 +18,8 @@ from transformers.models.qwen3_5 import modeling_qwen3_5
 from trl import SFTConfig
 
 from data.generate.run import plan
-from scripts.sft import load_config
-from smol_swarm import BENCHMARKS, RECIPE, ROOT
+from scripts.sft import RECIPE, load_config
+from smol_swarm import BENCHMARKS, ROOT
 
 ENV = {"HF_NAMESPACE": "alice", "BOARD_SPACE": "board", "TRAIN_REVISION": "d" * 40}
 GEN = ROOT / "data/generate"
@@ -172,6 +172,10 @@ def test_training_kernels(monkeypatch, capsys):
     with torch.device("meta"):
         layer = modeling_qwen3_5.Qwen3_5GatedDeltaNet(Qwen3_5TextConfig(), 0)
     model.named_modules.return_value = [("delta", layer)]
+    model.config.get_text_config.return_value.model_type = "llama"
+    callback.on_train_begin(args, state, None, model)
+    model.set_use_kernels.assert_not_called()
+    model.config.get_text_config.return_value.model_type = Qwen3_5TextConfig.model_type
     model.config.get_text_config.return_value.layer_types = ["linear_attention"]
     with pytest.raises(RuntimeError, match="Missing training kernels"):
         callback.on_train_begin(args, state, None, model)
@@ -182,7 +186,7 @@ def test_training_kernels(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("publish", [True, False])
-def test_custom_revision_and_single_save(monkeypatch, publish):
+def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
     import sys
 
     from scripts import sft
@@ -192,11 +196,14 @@ def test_custom_revision_and_single_save(monkeypatch, publish):
     monkeypatch.setattr(sys, "argv", ["sft.py", "--model", "alice/custom"])
     with pytest.raises(SystemExit):
         sft.main()
-    monkeypatch.setattr(sys, "argv", [*sys.argv, "--model-revision", "my-pin"])
+    path = tmp_path / "custom.yaml"
+    monkeypatch.setattr(
+        sys, "argv", [*sys.argv, "--model-revision", "my-pin", "--config", str(path)]
+    )
     config = SimpleNamespace(
         model_init_kwargs={"revision": "old"}, output_dir="output", push_to_hub=publish
     )
-    monkeypatch.setattr(sft, "load_config", lambda *args: config)
+    monkeypatch.setattr(sft, "load_config", Mock(return_value=config))
     monkeypatch.setattr(sft, "load_dataset", Mock())
     tokenizer = Mock()
     monkeypatch.setattr(sft, "AutoTokenizer", tokenizer)
@@ -209,9 +216,36 @@ def test_custom_revision_and_single_save(monkeypatch, publish):
     )
     monkeypatch.setattr(sft, "SFTTrainer", Mock(return_value=trainer))
     sft.main()
+    sft.load_config.assert_called_once_with(path, "alice")
+    assert not sft.SFTTrainer.call_args.kwargs["callbacks"]
     assert config.model_init_kwargs["revision"] == "my-pin"
     tokenizer.from_pretrained.assert_called_once_with("alice/custom", revision="my-pin")
     save.assert_called_once_with("alice/custom", "my-pin", "output")
     trainer.train.assert_called_once_with()
     assert trainer.save_model.call_count == int(not publish)
     assert trainer.push_to_hub.call_count == int(publish)
+
+
+def test_custom_launcher_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    config = tmp_path / "custom recipe.yaml"
+    config.write_text("output_dir: custom\n")
+    output = subprocess.check_output(
+        [
+            ROOT / "recipes/launch_sft.sh",
+            "--config",
+            config,
+            "--accelerate-config",
+            ROOT / "recipes/accelerate_configs/fsdp2.yaml",
+            "--model",
+            "alice/custom",
+            "--model-revision",
+            "new",
+            "--dry-run",
+        ],
+        cwd=tmp_path,
+        text=True,
+    )
+    assert "train selected-accelerate.yaml" in output
+    assert "--config selected-sft.yaml" in output and "--model alice/custom" in output
+    assert "--model-revision new" in output

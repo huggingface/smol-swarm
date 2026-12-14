@@ -1,14 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
 dry=false
-case "${1:-}" in
-  --dry-run) dry=true; shift ;;
-  --help|-h) echo "Usage: $0 [--dry-run] [sft.py arguments]"; exit 0 ;;
-esac
+config=""
+accelerate=""
+args=()
+while (($#)); do
+  case "$1" in
+    --dry-run) dry=true ;;
+    --help|-h) echo "Usage: $0 [--dry-run] [--config YAML] [--accelerate-config YAML] [sft.py arguments]"; exit 0 ;;
+    --config) config=${2:?Missing SFT config path}; shift ;;
+    --config=*) config=${1#*=} ;;
+    --accelerate-config) accelerate=${2:?Missing Accelerate config path}; shift ;;
+    --accelerate-config=*) accelerate=${1#*=} ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-# Only ship tracked recipe inputs, never the working tree or its credentials.
+# Stage only explicitly selected YAML files alongside the committed source.
+if [[ -n "$config" ]]; then
+  cp -- "$config" "$stage/selected-sft.yaml"
+  args+=(--config selected-sft.yaml)
+fi
+if [[ -n "$accelerate" ]]; then
+  cp -- "$accelerate" "$stage/selected-accelerate.yaml"
+  accelerate=selected-accelerate.yaml
+else
+  accelerate=recipes/accelerate_configs/fsdp2.yaml
+fi
+cd "$(dirname "$0")/.."
 git archive "${GIT_REVISION:-HEAD}" pyproject.toml uv.lock recipes scripts/sft.py smol_swarm evaluation/benchmarks.yaml | tar -x -C "$stage"
 job=(hf jobs run --flavor "${FLAVOR:-h200x8}" --timeout "${TIMEOUT:-48h}" --secrets HF_TOKEN
      --volume "$stage:/source:ro" --env FLA_TILELANG=0)
@@ -27,8 +48,10 @@ job+=(python:3.12-bookworm bash -ec '
   cd /training
   pip install uv==0.13.15
   uv sync --locked --no-dev
-  uv run --no-sync accelerate launch --config_file recipes/accelerate_configs/fsdp2.yaml scripts/sft.py "$@"
-' train "$@")
+  accelerate_config=$1
+  shift
+  uv run --no-sync accelerate launch --config_file "$accelerate_config" scripts/sft.py "$@"
+' train "$accelerate" "${args[@]}")
 if "$dry"; then
   printf '%q ' "${job[@]}"
   printf '\n'

@@ -506,3 +506,85 @@ def test_common_coverage_and_unmatched(tmp_path):
     assert set(csv.loc[csv.method == "Team@4", "tokens_measured"]) == {3}
     assert csv.loc[csv.minutes_included, "task"].nunique() == 1
     assert set(load(tmp_path / "compare.sft.csv").unmatched_count) == {0}
+
+
+@pytest.mark.parametrize("selector", [True, False])
+def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector):
+    import sys
+
+    import yaml
+
+    from scripts import plot_results
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    team["agents"]["count"] = team["workers"]["agents_per_worker"] = 2
+    team["loop"]["while"]["agent_output_tokens"] = 6000
+    if not selector:
+        team.pop("selector")
+    (tmp_path / "custom.yaml").write_text(yaml.safe_dump(team))
+    manifest = tmp_path / "manifest.yaml"
+    bench = {
+        "spec": "custom.yaml",
+        "repo": "bob/projects",
+        "revision": "a" * 40,
+        "tasks": ["build"],
+        "title": "Software",
+        "solo_prompt": "Build the project.",
+    }
+    manifest.write_text(
+        yaml.safe_dump(
+            {"model": "bob/new", "revision": "b" * 40, "benchmarks": {"software": bench}}
+        )
+    )
+    options = ["--benchmarks", str(manifest), "--benchmark", "software"]
+    monkeypatch.setattr(sys, "argv", ["run_eval_suite.py", *options, "--dry-run"])
+    suite.main()
+    out = capsys.readouterr().out
+    assert "bob/new@" in out and "team@2" in out and "parallel@2" in out and "Team@2" in out
+
+    def launch(cell, output, timeout):
+        mode = cell["mode"]
+        assert cell["task"] == {"repo": "bob/projects", "revision": "a" * 40, "selector": "build"}
+        if mode == "parallel":
+            assert cell["loop"]["prompt"] == "Build the project."
+            assert cell["loop"]["while"]["agent_output_tokens"] == 6000
+        if mode == "serial":
+            assert cell["loop"]["while"]["agent_output_tokens"] == 1952
+        k = cell["agents"]["count"]
+        records = cohort("build", 4000, mode)[:k]
+        for row in records:
+            row.update(planned_agents=k, selector_configured=selector and mode != "serial")
+        smol_swarm.write_rows(output / "index.jsonl", records)
+        (output / "summary.json").write_text(json.dumps(evidence.summarize(records, draws=10)))
+
+    monkeypatch.setattr(jobs, "launch", launch)
+    monkeypatch.setattr(jobs, "subprocess", SimpleNamespace(run=Mock()))
+    monkeypatch.setattr(sys, "argv", ["run_eval_suite.py", *options])
+    suite.main()
+    monkeypatch.setattr(sys, "argv", ["plot_results.py", *options, "--output", "plot.png"])
+    plot_results.main()
+    stats = aggregate(load(tmp_path / "plot.csv"))
+    assert ("Select@2" in stats) == selector
+    assert stats["Team@2"]["accuracy"][0] == 50
+    assert stats["Pass@2"]["accuracy"][0] == 100
+    assert stats["S1"]["tokens"][0] == 2
+    assert (tmp_path / "plot.png").is_file()
+
+
+def test_plot_raw_timeout(team, tmp_path):
+    write_export(tmp_path, suite.make_arm(team, "parallel"), 8000, "timeout")
+    data = load(tmp_path).set_index("method")
+    assert data.loc["Pass@4", "accuracy"] == 100
+    assert data.loc["S1", "accuracy"] == 50
+    assert data.loc["S1", "tokens"] == 2
+    assert data.loc["Vote@4", "outcome"] == "timeout"
+
+
+def test_bare_timeout_is_not_an_agent_deadline(team, tmp_path):
+    records = cohort(team["task"]["selector"], 4100, "team", "timeout")
+    records[0]["exception_type"] = "TimeoutError"
+    smol_swarm.write_rows(tmp_path / "index.jsonl", records)
+    (tmp_path / "summary.json").write_text(json.dumps(evidence.summarize(records, draws=10)))
+    with pytest.raises(ValueError, match="Incomplete"):
+        jobs.checked_arms(team, tmp_path)

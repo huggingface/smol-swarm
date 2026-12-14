@@ -1,13 +1,23 @@
 """Read task lists from revision-pinned Hub subsets."""
 
+import yaml
 from huggingface_hub import hf_hub_download
 
-from smol_swarm import rows
+from smol_swarm import MANIFEST, rows
+
+
+def manifest(path=MANIFEST):
+    data = yaml.safe_load(path.read_text())
+    for name in data["benchmarks"]:
+        check_task(name)
+    return data
 
 
 def selectors(benchmark):
-    tasks = []
-    for subset in benchmark["subsets"]:
+    if not all(isinstance(benchmark.get(key, []), list) for key in ("tasks", "subsets")):
+        raise ValueError("tasks and subsets must be lists")
+    tasks = list(benchmark.get("tasks", []))
+    for subset in benchmark.get("subsets", []):
         path = hf_hub_download(
             benchmark["repo"],
             f"subsets/{subset}_tasks.jsonl",
@@ -15,6 +25,24 @@ def selectors(benchmark):
             revision=benchmark["revision"],
         )
         tasks.extend(row["task"] for row in rows(path))
-    if len(tasks) != benchmark["count"] or len(set(tasks)) != len(tasks):
+    if (
+        not tasks
+        or len(tasks) != benchmark.get("count", len(tasks))
+        or len(set(tasks)) != len(tasks)
+    ):
         raise ValueError(f"Unexpected task list in {benchmark['repo']}")
-    return tasks
+    return [check_task(task) for task in tasks]
+
+
+def check_task(task):
+    """A selector also becomes a directory and a Bucket path component."""
+    if (
+        not isinstance(task, str)
+        or not task
+        or task in (".", "..")
+        or "/" in task
+        or "\\" in task
+        or task.startswith(".partial-")
+    ):
+        raise ValueError(f"Invalid task selector: {task!r}")
+    return task

@@ -432,3 +432,103 @@ def test_judge_row_error(status, tmp_path):
     assert [row["judge_failed"] for row in rows] == [True, True, False]
     assert rows[-1]["agent_correct"]
     judge.chat_completion.assert_called_once()
+
+
+@pytest.mark.parametrize("mode", [[], ["--grader", "harbor"], ["--min-reward", "0.5"]])
+def test_harbor_grading_without_answer(monkeypatch, tmp_path, trace, mode):
+    from data import grade
+    from smol_swarm import rows
+
+    task = {"task": "project/build", "job": "j", "agent": "one", "trial": "t2", "reward": 1}
+    write_rows(
+        tmp_path / "index.jsonl",
+        [
+            task,
+            {**task, "trial": "t1", "reward": 0},
+            {**task, "agent": "two", "reward": 0.5},
+            {**task, "agent": "three", "reward": None},
+            {**task, "agent": "four", "reward": 0},
+        ],
+    )
+    (tmp_path / "cell.json").write_text(json.dumps({"limits": {"agent_max_turns": 12}}))
+    path = tmp_path / "j/t2/agent"
+    path.mkdir(parents=True)
+    trace["steps"][0]["message"] = "Build the project"
+    (path / "trajectory.json").write_text(json.dumps({"steps": trace["steps"]}))
+    output = tmp_path / "graded.jsonl"
+    monkeypatch.setattr(sys, "argv", ["grade.py", str(tmp_path), "--output", str(output), *mode])
+    grade.main()
+    result = list(rows(output))
+    assert [r["agent_correct"] for r in result] == [True, "--min-reward" in mode, False, False]
+    assert not any(r["judge_failed"] for r in result)
+    good = result[0]
+    assert good["answer"] is None and good["reward"] == 1
+    assert rejection(good, encode) is None
+    assert "12 model turns" in next(convert(output))["messages"][0]["content"]
+    good["steps"].pop(1)
+    assert rejection(good, encode, require_board=False) is None
+
+
+@pytest.mark.parametrize(
+    "mode", [["--reference"], ["--problems"], ["--grader", "answer", "--reference"]]
+)
+def test_reference_grading(monkeypatch, tmp_path, mode):
+    from data import grade
+
+    write_rows(
+        tmp_path / "index.jsonl",
+        [
+            {
+                "task": "train-001",
+                "job": "j",
+                "agent": "one",
+                "trial": "t1",
+                "answer": "2+2",
+                "reward": 0,
+            }
+        ],
+    )
+    reference = tmp_path / "reference"
+    write_rows(reference, [PROBLEM])
+    output = tmp_path / "grades"
+    monkeypatch.setattr(
+        sys, "argv", ["grade.py", str(tmp_path), "--output", str(output), *mode, str(reference)]
+    )
+    grade.main()
+    row = json.loads(output.read_text())
+    assert row["grader"] == "answer" and row["agent_correct"]
+
+
+def test_existing_task_repo(monkeypatch, tmp_path):
+    import yaml
+
+    team = yaml.safe_load((run.HERE / "team.yaml").read_text())
+    team["task"] = {"repo": "bob/tools", "revision": "a" * 40, "selector": "example"}
+    team["agents"]["count"] = team["workers"]["agents_per_worker"] = 2
+    team["model"] = "bob/agent"
+    team["bucket_id"] = "${HF_NAMESPACE}/custom-traces"
+    spec = tmp_path / "custom.yaml"
+    spec.write_text(yaml.safe_dump(team))
+    tasks = tmp_path / "tasks"
+    tasks.write_text('build\n{"task":"lint"}\n')
+    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr(run, "HfApi", Mock(side_effect=AssertionError))
+    launch = Mock()
+    monkeypatch.setattr(run, "run_cell", launch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run.py", "--team", str(spec), "--tasks", str(tasks), "--output", str(tmp_path)],
+    )
+    run.main()
+    assert launch.call_count == 2
+    cell, output, destination = launch.call_args.args
+    assert cell["model"] == "bob/agent" and cell["agents"]["count"] == 2
+    assert cell["task"] == {**team["task"], "selector": "lint"}
+    assert (
+        output == tmp_path / "lint"
+        and destination == f"hf://buckets/alice/custom-traces/exports/{'a' * 40}/lint"
+    )
+    tasks.write_text("../bad")
+    with pytest.raises(ValueError, match="Invalid task"):
+        run.main()

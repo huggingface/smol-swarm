@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -11,14 +12,35 @@ import numpy as np
 import pandas as pd
 from matplotlib.ticker import MaxNLocator, NullLocator, StrMethodFormatter
 
-METHODS = {
-    "S1": ("S1", "#1C1817", "o"),
-    "Team@4": ("Team of 4", "#963022", "o"),
-    "Select@4": ("Select@4", "#3366AD", "s"),
-    "serial": ("Serial solo S4", "#CB9232", "D"),
-    "Vote@4": ("Vote@4", "#2A7B6F", "^"),
-    "Pass@4": ("Pass@4", "#5B6B70", "v"),
-}
+from smol_swarm import MANIFEST, rows
+from smol_swarm.benchmarks import manifest
+from smol_swarm.jobs import checked_arms
+
+
+def team_size(names):
+    sizes = {int(name.split("@")[1]) for name in names if name.startswith("Team@")}
+    if len(sizes) != 1:
+        raise ValueError("Expected exactly one team size")
+    return sizes.pop()
+
+
+def methods(names):
+    k = team_size(names)
+    labels = {
+        "S1": ("S1", "#1C1817", "o"),
+        f"Team@{k}": (f"Team of {k}", "#963022", "o"),
+        f"Select@{k}": (f"Select@{k}", "#3366AD", "s"),
+        "serial": (f"Serial solo S{k}", "#CB9232", "D"),
+        f"Vote@{k}": (f"Vote@{k}", "#2A7B6F", "^"),
+        f"Pass@{k}": (f"Pass@{k}", "#5B6B70", "v"),
+    }
+    if f"Select@{k}" not in names:
+        del labels[f"Select@{k}"]
+    if set(names) - labels.keys():
+        raise ValueError("Inconsistent team sizes")
+    return labels
+
+
 METRICS = {
     "accuracy": "Accuracy (%)",
     "tokens": "Output tokens (k)",
@@ -31,13 +53,23 @@ def load(source):
     if str(source).startswith("hf://buckets/"):
         with tempfile.TemporaryDirectory() as cache:
             subprocess.run(
-                ["hf", "buckets", "sync", str(source), cache, "--include", "**/summary.json"],
+                [
+                    "hf",
+                    "buckets",
+                    "sync",
+                    str(source),
+                    cache,
+                    "--include",
+                    "**/summary.json",
+                    "--include",
+                    "**/index.jsonl",
+                ],
                 check=True,
             )
             return load(cache)
     path = Path(source)
     if path.suffix == ".csv":
-        return pd.read_csv(path)
+        return pd.read_csv(path, dtype={"task": str}, keep_default_na=False, na_values=[""])
     records = []
     rates = set()
     for file in sorted(path.rglob("summary.json")):
@@ -49,11 +81,31 @@ def load(source):
         rates.add(json.dumps(doc["rates"], sort_keys=True))
         for row in doc["per_task"]:
             arms = row["arms"]
-            team = arms.get("Team@4", {})
+            # Unannotated Legion exports leave a timeout's metrics null even when
+            # the verifier recorded rewards. Apply the same checks as the runner.
+            index = file.with_name("index.jsonl")
+            if (
+                len(doc["per_task"]) == 1
+                and index.is_file()
+                and any(arm.get("accuracy") is None for arm in arms.values())
+            ):
+                first = next(
+                    (r for r in rows(index) if r.get("selected") is not False and r.get("trial")),
+                    None,
+                )
+                if not first:
+                    raise ValueError(f"Missing Trial records in {index}")
+                cell = {
+                    "task": {"selector": row["task"].split("/")[-1]},
+                    "mode": first["mode"],
+                    "agents": {"count": first["planned_agents"]},
+                }
+                arms = checked_arms(cell, file.parent)
+            team = next((v for n, v in arms.items() if n.startswith("Team@")), {})
             if team.get("outcome") == "timeout" and team.get("output_tokens") is None:
                 arms["serial"] = {"outcome": "unmatched", "accuracy": 0.0}
             for method, values in arms.items():
-                if method not in METHODS:
+                if not re.fullmatch(r"S1|serial|(?:Team|Select|Vote|Pass)@\d+", method):
                     continue
                 outcome = values.get("outcome", "scored")
                 records.append(
@@ -81,6 +133,8 @@ def load(source):
 def coverage(frame, other=None):
     """Use the intersection across arms and, for comparisons, across checkpoints."""
     data = frame.copy()
+    if "outcome" not in data:
+        data["outcome"] = "scored"
     data["unmatched_count"] = (data.outcome == "unmatched").sum()
     for metric in ("tokens", "minutes"):
         data[f"{metric}_measured"] = frame.groupby("method")[metric].transform("count")
@@ -97,11 +151,11 @@ def aggregate(frame, other=None):
         raise ValueError("Use a single benchmark and checkpoint at common replay rates")
     frame = coverage(frame, other)
     result = {}
-    for key in METHODS:
+    for key in methods(set(frame.method)):
         group = frame[frame.method == key].sort_values("task")
         if len(group) != frame.task.nunique():
             raise ValueError(f"Unaligned or missing tasks for {key}")
-        outcomes = group.get("outcome", pd.Series("scored", index=group.index))
+        outcomes = group.outcome
         result[key] = {}
         for metric in METRICS:
             values = group[metric].astype(float)
@@ -110,7 +164,7 @@ def aggregate(frame, other=None):
                 failed = outcomes.isin(
                     ["timeout", "contradictory_vote", "unextractable_vote", "unmatched"]
                 )
-                values = values.mask(failed & values.isna(), 0)
+                values = values.mask((failed & values.isna()) | outcomes.eq("unmatched"), 0)
             else:
                 if (values.isna() & ~outcomes.isin(["timeout", "unmatched"])).any():
                     raise ValueError(f"Invalid or missing {metric} measurements for {key}")
@@ -137,7 +191,8 @@ def budget_plot(stats):
     fig, (left, right) = plt.subplots(1, 2, figsize=(12, 5.4), sharey=True)
     fig.subplots_adjust(top=0.70, bottom=0.22, left=0.07, right=0.97, wspace=0.10)
     s1 = stats["S1"]
-    team = stats["Team@4"]
+    k = team_size(stats)
+    team = stats[f"Team@{k}"]
     left.set_ylabel("Accuracy (%)")
     left.set_xlabel("Mean output tokens (k)")
     measured = [m["tokens"][0] for m in stats.values() if np.isfinite(m["tokens"][0])]
@@ -152,11 +207,11 @@ def budget_plot(stats):
     right.set_xscale("log")
     right.set_xlabel("Derived critical-path latency (min)")
     right.xaxis.set_minor_locator(NullLocator())
-    for method, (label, color, marker) in METHODS.items():
+    for method, (label, color, marker) in methods(stats).items():
         item = stats[method]
         y, low, high = item["accuracy"]
         for ax, metric in ((left, "tokens"), (right, "minutes")):
-            if ax is right and method in {"Vote@4", "Pass@4"}:
+            if ax is right and method in {f"Vote@{k}", f"Pass@{k}"}:
                 continue
             x = item[metric][0]
             if not np.isfinite(x):
@@ -171,12 +226,12 @@ def budget_plot(stats):
                 color=color,
                 capsize=3,
                 label=label,
-                ms=9 if method == "Team@4" else 7,
+                ms=9 if method == f"Team@{k}" else 7,
                 zorder=4,
             )
     ratio = stats["serial"]["minutes"][0] / team["minutes"][0]
     if ratio > 1.05:
-        right.set_title(f"Team of 4 is {ratio:.1f}× faster than serial solo", pad=34, size=11)
+        right.set_title(f"Team of {k} is {ratio:.1f}× faster than serial solo", pad=34, size=11)
     right.margins(x=0.22)
     lo, hi = right.get_xlim()
     right.set_xticks(np.geomspace(lo, hi, 5))
@@ -185,7 +240,7 @@ def budget_plot(stats):
         0.04, 1.06, "← Faster, higher accuracy ↑", transform=right.transAxes, color="#506060"
     )
     fig.legend(*left.get_legend_handles_labels(), loc="lower center", ncol=6, frameon=False)
-    headline = f"Team of 4 scores {team['accuracy'][0]:.1f}%"
+    headline = f"Team of {k} scores {team['accuracy'][0]:.1f}%"
     if np.isfinite(team["tokens"][0]):
         headline += f" at {team['tokens'][0]:.1f}k output tokens"
     return fig, headline
@@ -194,13 +249,15 @@ def budget_plot(stats):
 def compare_plot(base, sft):
     fig, axes = plt.subplots(1, 3, figsize=(13, 5.5))
     fig.subplots_adjust(top=0.73, bottom=0.26, wspace=0.28)
-    positions = np.arange(len(METHODS))
+    k = team_size(base)
+    labels = methods(base)
+    positions = np.arange(len(labels))
     for ax, (metric, label) in zip(axes, METRICS.items(), strict=True):
         for offset, stats, name, color in (
             (-0.2, base, "Base", "#8B9999"),
             (0.2, sft, "SFT", "#008E90"),
         ):
-            mean, lo, hi = np.array([stats[key][metric] for key in METHODS]).T
+            mean, lo, hi = np.array([stats[key][metric] for key in labels]).T
             available = np.isfinite(mean)
             ax.bar(
                 positions[available] + offset,
@@ -211,19 +268,21 @@ def compare_plot(base, sft):
                 color=color,
                 label=name,
             )
-        ax.set_xticks(positions, [v[0] for v in METHODS.values()], rotation=40, ha="right")
+        ax.set_xticks(positions, [v[0] for v in labels.values()], rotation=40, ha="right")
         ax.set_title(label, loc="left", size=11, weight="bold")
         ax.set_ylim(bottom=0)
     axes[0].legend(frameon=False, loc="lower left", bbox_to_anchor=(0, -0.57), ncol=2)
     return fig, (
-        f"Team of 4 accuracy   {base['Team@4']['accuracy'][0]:.1f}% Base   ·   "
-        f"{sft['Team@4']['accuracy'][0]:.1f}% SFT"
+        f"Team of {k} accuracy   {base[f'Team@{k}']['accuracy'][0]:.1f}% Base   ·   "
+        f"{sft[f'Team@{k}']['accuracy'][0]:.1f}% SFT"
     )
 
 
 def render(frame, other, output, title):
     if other is not None and (
-        set(frame.task) != set(other.task) or set(frame.rates) != set(other.rates)
+        set(frame.task) != set(other.task)
+        or set(frame.method) != set(other.method)
+        or set(frame.rates) != set(other.rates)
     ):
         raise ValueError("Base and SFT must cover identical tasks at identical replay rates")
     stats = aggregate(frame, other)
@@ -273,11 +332,23 @@ def render(frame, other, output, title):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", help="Local export root, CSV, or hf://buckets/ prefix")
+    parser.add_argument("source", nargs="?", help="Local export root, CSV, or hf://buckets/ prefix")
     parser.add_argument("--sft", help="Second export for a three-panel comparison")
-    parser.add_argument("--title", required=True, help="Benchmark and checkpoint labels")
+    parser.add_argument("--benchmarks", type=Path, default=MANIFEST)
+    parser.add_argument(
+        "--benchmark", help="Default to exports/<benchmark>/base and the manifest title"
+    )
+    parser.add_argument("--title", help="Benchmark and checkpoint labels")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.benchmark:
+        bench = manifest(args.benchmarks)["benchmarks"].get(args.benchmark)
+        if not bench:
+            parser.error("Unknown benchmark")
+        args.source = args.source or Path("exports") / args.benchmark / "base"
+        args.title = args.title or bench.get("title", args.benchmark)
+    if not args.source or not args.title:
+        parser.error("Supply a source and --title, or use --benchmark")
     render(load(args.source), load(args.sft) if args.sft else None, args.output, args.title)
 
 
