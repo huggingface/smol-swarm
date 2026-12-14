@@ -1,0 +1,43 @@
+# Only SFTConfig fields here. Model and dataset IDs are CLI arguments.
+model_init_kwargs:
+  revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+  dtype: bfloat16
+  attn_implementation: sdpa
+  use_kernels: true
+dataset_num_proc: 32
+eos_token: <|im_end|>
+assistant_only_loss: true
+completion_only_loss: false
+max_length: 131072
+packing: false
+bf16: true
+num_train_epochs: 3
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 4
+# Checkpoint activations once, via the FSDP2 plugin.
+activation_checkpointing: false
+use_liger_kernel: true
+optim: adamw_torch
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 0.03  # Fraction of training steps in Transformers 5.
+weight_decay: 0.01
+max_grad_norm: 1.0
+seed: 42
+shuffle_dataset: true
+eval_strategy: 'no'
+do_eval: false
+save_strategy: "no"
+logging_strategy: steps
+logging_steps: 1
+report_to: [trackio]
+project: sft
+trackio_space_id: ${HF_NAMESPACE}/smol-swarms-experiments
+trackio_static_space_id: false
+run_name: SmolSwarm-9B-SFT
+output_dir: outputs/SmolSwarm-9B-SFT
+hub_model_id: ${HF_NAMESPACE}/SmolSwarm-9B-SFT
+hub_private_repo: false
+push_to_hub: true
+hub_strategy: end
+ddp_timeout: 3600

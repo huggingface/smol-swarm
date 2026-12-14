@@ -1,0 +1,12 @@
+# Legion bucket_id uses the bare ID for hf://buckets/${HF_NAMESPACE}/smol-swarm-traces
+spec: team.yaml
+overrides:
+  bucket_id: ${HF_NAMESPACE}/smol-swarm-traces
+matrix:
+  problem:
+    first:
+      task:
+        selector: ${TRAIN_TASK:-train-001}
+max_runs: 1
+max_agents: 4
+run_timeout: 3h
