@@ -1,0 +1,22 @@
+model: Qwen/Qwen3.5-9B
+revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+image: cr.hf.co/huggingfaceswarms/math-pi-python312@sha256:54d0c30a2a5a5ed67a56f8a59f3a1299e0738a92a277f856d41d3e3d52a62d63
+sampling:
+  reasoning_effort: "off"
+  temperature: 1.0
+  top_p: 1.0
+  top_k: 40
+  context_window: 262144
+benchmarks:
+  aops-math:
+    repo: HuggingFaceSwarms/aops-math-bench
+    revision: 0cd05e07eaa989a2ea4646ca3683d42977790309
+    subsets: [numeric, structured]
+    count: 400
+    export: hf://buckets/${HF_NAMESPACE}/smol-swarm-evals/aops-math
+  smallmath:
+    repo: HuggingFaceSwarms/SmallMath
+    revision: 8b3dbdfcee4ab4ac5ae27e3c82086e68307c44a2
+    subsets: [all]
+    count: 600
+    export: hf://buckets/${HF_NAMESPACE}/smol-swarm-evals/smallmath

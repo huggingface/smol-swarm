@@ -1,0 +1,107 @@
+"""Fine-tune the text policy under Accelerate FSDP2 and publish the model and Trackio metrics."""
+
+import argparse
+import os
+from pathlib import Path
+
+import yaml
+from datasets import load_dataset
+from kernels import Mode, get_kernelized_layers, get_loaded_kernels
+from transformers import AutoProcessor, AutoTokenizer, TrainerCallback
+from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
+from trl import SFTConfig, SFTTrainer
+
+from smol_swarm import BENCHMARKS, RECIPE, namespace
+
+
+def load_config(path, owner):
+    values = yaml.safe_load(path.read_text())
+    for field in ("hub_model_id", "trackio_space_id"):
+        if values.get(field):
+            values[field] = values[field].replace("${HF_NAMESPACE}", owner)
+    return SFTConfig(**values)
+
+
+class CheckKernels(TrainerCallback):
+    """Check actual per-layer dispatch after FSDP has placed the model on each GPU."""
+
+    def on_train_begin(self, args, state, control, model, **kwargs):
+        if args.device.type != "cuda":
+            return
+        # FSDP's RAM-efficient loader may initially kernelize on CPU or meta.
+        model.set_use_kernels(True, mode=Mode.TRAINING, device_map={"": args.device})
+        layers = [
+            name for name, layer in model.named_modules() if isinstance(layer, Qwen3_5GatedDeltaNet)
+        ]
+        expected = model.config.get_text_config().layer_types.count("linear_attention")
+        if not layers or len(layers) != expected:
+            raise RuntimeError(
+                f"Expected {expected} Qwen3.5 Gated DeltaNet layers, found {len(layers)}"
+            )
+        required = {"chunk_gated_delta_rule", "causal_conv1d_fn"}
+        active = get_kernelized_layers(model).funcs
+        for name in layers:
+            if missing := {key for key in required if (name, key) not in active}:
+                raise RuntimeError(f"Missing training kernels in {name}: {sorted(missing)}")
+        if state.is_world_process_zero:
+            for kernel in get_loaded_kernels():
+                if info := kernel.repo_info:
+                    print(f"Loaded Hub kernel {info.repo_id}@{info.revision}", flush=True)
+            print(
+                f"FLA and causal-conv1d training kernels ready on {len(layers)} layers", flush=True
+            )
+
+
+def save_processor(model, revision, output_dir):
+    """Include both vision preprocessors while keeping TRL's text-only tokenizer."""
+    processor = AutoProcessor.from_pretrained(model, revision=revision)
+    processor.save_pretrained(output_dir)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=RECIPE)
+    parser.add_argument("--dataset", help="Default to the caller's smol-swarm-sft dataset")
+    parser.add_argument("--dataset-config", default="clean_relaxed_collab")
+    parser.add_argument("--dataset-revision", default="main")
+    parser.add_argument("--model", default=BENCHMARKS["model"])
+    parser.add_argument("--model-revision", help="Required when changing the base model")
+    args = parser.parse_args()
+    if args.model != BENCHMARKS["model"] and not args.model_revision:
+        parser.error("Supply --model-revision for a custom --model")
+    owner = namespace()
+    config = load_config(args.config, owner)
+    if args.model_revision:
+        config.model_init_kwargs["revision"] = args.model_revision
+    revision = config.model_init_kwargs["revision"]
+    if int(os.environ.get("WORLD_SIZE", "1")) != 8:
+        parser.error("Use recipes/launch_sft.sh for the eight-process recipe")
+    data = load_dataset(
+        args.dataset or f"{owner}/smol-swarm-sft",
+        args.dataset_config,
+        revision=args.dataset_revision,
+        split="train",
+    )
+    tokenizer = AutoTokenizer.from_pretrained(args.model, revision=revision)
+    trainer = SFTTrainer(
+        model=args.model,
+        args=config,
+        train_dataset=data,
+        processing_class=tokenizer,
+        callbacks=[CheckKernels()],
+    )
+    plugin = trainer.accelerator.state.fsdp_plugin
+    if not plugin or plugin.fsdp_version != 2 or not plugin.activation_checkpointing:
+        raise RuntimeError("Expected FSDP2 with activation checkpointing")
+    if trainer.is_world_process_zero():
+        save_processor(args.model, revision, config.output_dir)
+    trainer.accelerator.wait_for_everyone()
+    trainer.train()
+    if config.push_to_hub:
+        trainer.push_to_hub()
+    else:
+        trainer.save_model()
+
+
+if __name__ == "__main__":
+    main()
