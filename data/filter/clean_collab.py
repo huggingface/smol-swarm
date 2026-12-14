@@ -14,29 +14,80 @@ from smol_swarm.messages import defaults, text, training_example
 
 MAX_LENGTH = 131072
 BOARD = {"message_board.read", "message_board.post", "message_board.wait"}
+HEREDOC = re.compile(r"""(?<!<)<<(-?)[ \t]*(['"]?)([\w.-]+)\2(?=\s|$)""")
+SEPARATORS = "|&;()\n"
 FAILED = re.compile(
     r"^\s*(?:Tool [\s\S]*? not found|(?:legion-tool: )?error:|execution failed|"
-    r".*command not found|command (?:failed|timed out|exited with (?:status|code) [1-9]))",
+    r"(?:\S*/)?bash: [^\n]*: command not found\s*$|"
+    r"command (?:failed|timed out|exited with (?:status|code) [1-9]))",
     re.IGNORECASE | re.MULTILINE,
 )
 
 
-def board_command(command):
-    """Recognize direct invocations, including absolute paths and shell pipelines."""
+def without_heredocs(command):
+    """Keep the shell commands, skipping literal message bodies before parsing quotes."""
+    lines = iter(command.splitlines())
+    for line in lines:
+        yield line
+        for match in HEREDOC.finditer(line):
+            strip_tabs, _, delimiter = match.groups()
+            for body in lines:
+                if (body.lstrip("\t") if strip_tabs else body) == delimiter:
+                    break
+
+
+def board_command(command, *, nested=False):
+    """Recognize board invocations at shell command boundaries without executing them."""
     if not isinstance(command, str):
         return False
-    shell = shlex.shlex(command, posix=True, punctuation_chars="|&;\n")
+    shell = shlex.shlex(
+        "\n".join(without_heredocs(command)), posix=True, punctuation_chars=SEPARATORS
+    )
     shell.whitespace = " \t\r"
     shell.whitespace_split = True
     start = True
     try:
         for token in shell:
-            if start and Path(token).name == "legion-tool" and next(shell, None) in BOARD:
+            if token and all(c in SEPARATORS for c in token):
+                start = token[-1] != ")"
+                continue
+            if not start:
+                continue
+            if re.match(r"[a-zA-Z_]\w*=", token):
+                continue
+            name = Path(token).name
+            if name in {"env", "command"}:
+                continue
+            if name == "timeout":
+                start = bool(re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", next(shell, "")))
+                continue
+            if name == "legion-tool" and next(shell, None) in BOARD:
                 return True
-            start = token in {";", "\n", "&&", "|", "||"}
+            if (
+                not nested
+                and name in {"bash", "sh"}
+                and next(shell, None) == "-c"
+                and board_command(next(shell, None), nested=True)
+            ):
+                return True
+            start = False
     except ValueError:
         return False
     return False
+
+
+def board_failed(content):
+    # The tool runner prints a JSON error even when a later shell command exits zero.
+    first = content.lstrip().partition("\n")[0]
+    if first.startswith("{"):
+        try:
+            result = json.loads(first)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if isinstance(result, dict) and "error" in result:
+                return True
+    return bool(FAILED.search(content))
 
 
 def board_activity(steps):
@@ -59,7 +110,7 @@ def board_activity(steps):
                 for meta in (reply, reply.get("extra") or {})
             ):
                 continue
-            if not FAILED.search(text(reply["content"])):
+            if not board_failed(text(reply["content"])):
                 return True
     return False
 

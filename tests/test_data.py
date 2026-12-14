@@ -698,6 +698,7 @@ def test_reject_undeclared_calls_even_after_successful_board_read(trace, invalid
     [
         ("bash", {}),
         ("bash", {"command": 42}),
+        ("bash", {"command": "ls", "timeout": "30"}),
         ("bash", {"command": "pwd", "typo": True}),
         ("edit", {"path": "file", "edits": [{"oldText": "a"}]}),
         ("write", {"path": "file"}),
@@ -740,6 +741,9 @@ def test_exported_tool_schema(trace):
         {"content": "Tool legion-tool message_board.read not found"},
         {"content": "usage: legion-tool [-h]\nCommand exited with code 1"},
         {"content": "Execution failed"},
+        {"content": "bash: legion-tool: command not found"},
+        {"content": "/bin/bash: line 1: legion-tool: command not found"},
+        {"content": '{"error": "could not read board"}\nok'},
     ],
 )
 def test_board_requires_successful_matching_response(trace, reply):
@@ -755,6 +759,16 @@ def test_board_requires_successful_matching_response(trace, reply):
         ("echo '{}' | legion-tool message_board.wait", True),
         ("/sbx/home/legion-tools/bin/legion-tool message_board.post --json '{}'", True),
         ("legion-tool message_board.read_other", False),
+        ("VAR=value legion-tool message_board.read", True),
+        ("timeout 60 legion-tool message_board.wait", True),
+        ("env VAR=value legion-tool message_board.post", True),
+        ("command legion-tool message_board.read", True),
+        ("(legion-tool message_board.read)", True),
+        ("out=$(legion-tool message_board.read)", True),
+        ('bash -c "legion-tool message_board.read"', True),
+        ("cat <<'EOF'\nlegion-tool message_board.read\nEOF", False),
+        ("timeout 5 echo legion-tool message_board.read", False),
+        ("echo 'out=$(legion-tool message_board.read)'", False),
     ],
 )
 def test_board_command(trace, command, valid):
@@ -784,3 +798,18 @@ def test_generation_busy_preserves_failed_tasks(monkeypatch, tmp_path):
     ):
         run.generate(cells, tmp_path, False)
     assert launch.call_count == 2
+
+
+def test_heredoc_board_post(trace):
+    command = """cat > /tmp/msg.txt <<'EOF'
+I've verified the answer is 4.
+EOF
+legion-tool message_board.post --json '{"path": "/tmp/msg.txt"}'"""
+    trace["steps"][1]["tool_calls"][0]["arguments"]["command"] = command
+    assert rejection(trace, encode) is None
+
+
+def test_quoted_board_message_is_not_a_shell_error(trace):
+    reply = trace["steps"][1]["observation"]["results"][1]
+    reply["content"] = json.dumps({"messages": ["I saw bash: sympy: command not found"]})
+    assert rejection(trace, encode) is None
