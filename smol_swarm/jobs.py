@@ -111,12 +111,23 @@ def delete_swarm(client, name):
     """DELETE starts a drain. The type stays reserved until the swarm disappears."""
     client.delete(name)
     deadline = time.monotonic() + 600
-    while any(s["swarm"] == name for s in client.swarms()):
+    while True:
+        try:
+            if not any(s["swarm"] == name for s in client.swarms()):
+                return
+        except ClientError as error:
+            logger.warning(
+                "Could not poll deletion of %s (%s). Retrying",
+                name,
+                error.status or "connection error",
+            )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             # Keep the paid export. The next launch will still refuse a busy controller.
             logger.warning(
-                "Swarm %s still registered after 10 minutes. Check legion status %s", name, name
+                "Could not confirm deletion of %s after 10 minutes. Check legion status %s",
+                name,
+                name,
             )
             return
         time.sleep(min(5, remaining))
@@ -194,6 +205,13 @@ def launch_isolated(client, cell, output, timeout):
                     delete_swarm(client, name)
                 else:
                     client.stop_servers(name)
+            except ClientError as error:
+                # A failed teardown must not discard a completed export or mask a launch error.
+                logger.warning(
+                    "Controller cleanup failed (%s). Check legion status %s",
+                    error.status or "connection error",
+                    name,
+                )
             finally:
                 if board:
                     try:

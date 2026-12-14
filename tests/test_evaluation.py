@@ -766,12 +766,54 @@ def test_back_to_back_cells_wait_for_deletion(team, tmp_path, monkeypatch, hub):
     ]
 
 
-def test_stalled_deletion_is_bounded(monkeypatch, caplog):
+@pytest.mark.parametrize("offline", [True, False])
+def test_stalled_deletion_is_bounded(monkeypatch, caplog, offline):
     client = Mock()
-    client.swarms.return_value = [{"swarm": "stuck"}]
+    if offline:
+        client.swarms.side_effect = jobs.ClientError("proxy unavailable", status=503)
+    else:
+        client.swarms.return_value = [{"swarm": "stuck"}]
     clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 599, 600]), sleep=Mock())
     monkeypatch.setattr(jobs, "time", clock)
     jobs.delete_swarm(client, "stuck")
     client.delete.assert_called_once_with("stuck")
     clock.sleep.assert_called_once_with(1)
     assert "legion status stuck" in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["poll", "delete", "list"])
+def test_controller_cleanup_error_preserves_export(
+    team, tmp_path, monkeypatch, hub, caplog, failure
+):
+    client = Mock()
+    name = "smol-" + "a" * 16
+    registered = [{"swarm": name}]
+    error = jobs.ClientError("proxy unavailable", status=503)
+    if failure == "poll":
+        client.swarms.side_effect = [[], registered, registered, error, []]
+    elif failure == "delete":
+        client.swarms.side_effect = [[], registered]
+        client.delete.side_effect = error
+    else:
+        client.swarms.side_effect = [[], error]
+    monkeypatch.setenv("LEGION_URL", "https://test--7860.hf.jobs")
+    monkeypatch.setattr(jobs, "uuid4", lambda: SimpleNamespace(hex="a" * 16))
+    monkeypatch.setattr(jobs, "Client", lambda: client)
+    monkeypatch.setattr(jobs, "subprocess", SimpleNamespace(run=Mock()))
+    monkeypatch.setattr(jobs, "remove_board", Mock())
+    monkeypatch.setattr(jobs, "wait_for_trials", lambda *_: {"mode": "team"})
+    monkeypatch.setattr(jobs.export, "Bucket", Mock())
+    monkeypatch.setattr(
+        jobs.export, "export", lambda sources, path, secrets: write_export(path, team, 3000)
+    )
+    sleep = Mock()
+    monkeypatch.setattr(jobs.time, "sleep", sleep)
+    output = tmp_path / "out"
+    jobs.run_cell(team, output, "hf://buckets/alice/test")
+    assert (output / "index.jsonl").is_file()
+    assert (output / "cell.json").is_file()
+    assert "503" in caplog.text and name in caplog.text
+    if failure == "poll":
+        client.delete.assert_called_once_with(name)
+        assert client.swarms.call_count == 5
+        assert sleep.call_count == 2
