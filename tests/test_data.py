@@ -813,3 +813,59 @@ def test_quoted_board_message_is_not_a_shell_error(trace):
     reply = trace["steps"][1]["observation"]["results"][1]
     reply["content"] = json.dumps({"messages": ["I saw bash: sympy: command not found"]})
     assert rejection(trace, encode) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for i in $(seq 5); do legion-tool message_board.read; sleep 5; done",
+        "if legion-tool message_board.read; then echo ok; fi",
+        "if ! legion-tool message_board.read; then exit 1; fi",
+        "while true; do legion-tool message_board.wait; done",
+        "until legion-tool message_board.read; do sleep 5; done",
+        'msg="$(legion-tool message_board.read)"',
+        "msg=`legion-tool message_board.read`",
+        "bash -lc 'legion-tool message_board.read'",
+        "sh -e -c 'legion-tool message_board.post'",
+        "{ legion-tool message_board.wait; }",
+        "time legion-tool message_board.read",
+        "timeout -k 5 60 legion-tool message_board.read",
+        "env -i legion-tool message_board.read",
+        "nohup legion-tool message_board.read",
+        "exec legion-tool message_board.read",
+        "xargs legion-tool message_board.post",
+        "echo a#b; legion-tool message_board.read",
+        "echo ${#arr[@]}; legion-tool message_board.read",
+        "curl https://example.org/#x && legion-tool message_board.read",
+        'echo "use cat <<EOF to write"\nlegion-tool message_board.read',
+        "# example <<EOF\nlegion-tool message_board.read",
+        "echo $(( 1 << 2 ))\nlegion-tool message_board.read",
+        "cat <<\\EOF\nI've verified it.\nEOF\nlegion-tool message_board.post",
+        "cat <<'E O F'\nI've verified it.\nE O F\nlegion-tool message_board.post",
+    ],
+)
+def test_board_shell_syntax(command):
+    assert clean_collab.board_command(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "# legion-tool message_board.read",
+        "echo ok # ; legion-tool message_board.read",
+        "echo 'msg=$(legion-tool message_board.read)'",
+        "cat <<\\EOF\nlegion-tool message_board.read\nEOF",
+        "bash -lc 'echo legion-tool message_board.read'",
+        "timeout -k 5 60 echo legion-tool message_board.read",
+    ],
+)
+def test_board_mentions_are_not_invocations(command):
+    assert not clean_collab.board_command(command)
+
+
+def test_board_failure_patterns_are_line_local():
+    assert not clean_collab.board_failed("\n" * MAX_LENGTH)
+    assert not clean_collab.board_failed("Tool ready\nmessage not found")
+    assert not clean_collab.board_failed('{"messages": [{"error": "quoted by teammate"}]}')
+    assert clean_collab.board_failed('  {\n  "error": "failed"\n}  ')
+    assert clean_collab.board_failed('notice\n  {"error": "failed"}\nfinished')

@@ -7,87 +7,85 @@ import shlex
 from collections import Counter
 from pathlib import Path
 
+import tree_sitter_bash
 from jinja2 import TemplateError
+from tree_sitter import Language, Parser, Query, QueryCursor
 
 from smol_swarm import BENCHMARKS, rows, write_rows
 from smol_swarm.messages import defaults, text, training_example
 
 MAX_LENGTH = 131072
 BOARD = {"message_board.read", "message_board.post", "message_board.wait"}
-HEREDOC = re.compile(r"""(?<!<)<<(-?)[ \t]*(['"]?)([\w.-]+)\2(?=\s|$)""")
-SEPARATORS = "|&;()\n"
+BASH = Language(tree_sitter_bash.language())
+COMMANDS = Query(BASH, "(command name: (command_name)) @command")
+WRAPPERS = {"command", "env", "exec", "nohup", "time", "timeout", "xargs"}
 FAILED = re.compile(
-    r"^\s*(?:Tool [\s\S]*? not found|(?:legion-tool: )?error:|execution failed|"
-    r"(?:\S*/)?bash: [^\n]*: command not found\s*$|"
+    r"^[ \t]*(?:Tool [^\n]*? not found|(?:legion-tool: )?error:|execution failed|"
+    r"(?:\S*/)?bash: [^\n]*: command not found[ \t]*$|"
     r"command (?:failed|timed out|exited with (?:status|code) [1-9]))",
     re.IGNORECASE | re.MULTILINE,
 )
 
 
-def without_heredocs(command):
-    """Keep the shell commands, skipping literal message bodies before parsing quotes."""
-    lines = iter(command.splitlines())
-    for line in lines:
-        yield line
-        for match in HEREDOC.finditer(line):
-            strip_tabs, _, delimiter = match.groups()
-            for body in lines:
-                if (body.lstrip("\t") if strip_tabs else body) == delimiter:
-                    break
+def invokes_board(command, *, nested):
+    """Inspect the argv of one simple command, including common launcher prefixes."""
+    words = shlex.shlex(command, posix=True)
+    words.whitespace_split = True
+    words.commenters = ""  # Bash syntax already separated the comments.
+    word = next(words, "")
+    while (name := Path(word).name) in WRAPPERS:
+        word = next(words, "")
+        while word.startswith("-"):
+            if word in {"-k", "--kill-after", "-s", "--signal", "-u", "-I", "-n", "-P"}:
+                next(words, None)
+            word = next(words, "")
+        if name == "timeout":
+            word = next(words, "")  # skip the duration
+        if name == "env":
+            while re.match(r"[a-zA-Z_]\w*=", word):
+                word = next(words, "")
+    if name in {"bash", "sh"} and not nested:
+        for flag in words:
+            if not flag.startswith("-"):
+                break
+            if flag[1:].isalpha() and "c" in flag:
+                return board_command(next(words, ""), nested=True)
+    return name == "legion-tool" and next(words, None) in BOARD
 
 
 def board_command(command, *, nested=False):
-    """Recognize board invocations at shell command boundaries without executing them."""
-    if not isinstance(command, str):
+    """Parse Bash without execution. Only command nodes can count as board calls."""
+    if not isinstance(command, str) or "legion-tool" not in command:
         return False
-    shell = shlex.shlex(
-        "\n".join(without_heredocs(command)), posix=True, punctuation_chars=SEPARATORS
-    )
-    shell.whitespace = " \t\r"
-    shell.whitespace_split = True
-    start = True
-    try:
-        for token in shell:
-            if token and all(c in SEPARATORS for c in token):
-                start = token[-1] != ")"
-                continue
-            if not start:
-                continue
-            if re.match(r"[a-zA-Z_]\w*=", token):
-                continue
-            name = Path(token).name
-            if name in {"env", "command"}:
-                continue
-            if name == "timeout":
-                start = bool(re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", next(shell, "")))
-                continue
-            if name == "legion-tool" and next(shell, None) in BOARD:
+    source = command.encode()
+    root = Parser(BASH).parse(source).root_node
+    for node in QueryCursor(COMMANDS).captures(root).get("command", []):
+        # Start after any variable assignments. Substitutions have their own command nodes.
+        start = node.child_by_field_name("name").start_byte
+        try:
+            if invokes_board(source[start : node.end_byte].decode(), nested=nested):
                 return True
-            if (
-                not nested
-                and name in {"bash", "sh"}
-                and next(shell, None) == "-c"
-                and board_command(next(shell, None), nested=True)
-            ):
-                return True
-            start = False
-    except ValueError:
-        return False
+        except ValueError:
+            continue  # Bad quoting in one command does not invalidate later commands.
     return False
 
 
+def json_error(output):
+    if not output.startswith("{"):
+        return False
+    try:
+        result = json.loads(output)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(result, dict) and "error" in result
+
+
 def board_failed(content):
-    # The tool runner prints a JSON error even when a later shell command exits zero.
-    first = content.lstrip().partition("\n")[0]
-    if first.startswith("{"):
-        try:
-            result = json.loads(first)
-        except json.JSONDecodeError:
-            pass
-        else:
-            if isinstance(result, dict) and "error" in result:
-                return True
-    return bool(FAILED.search(content))
+    # A pipe can hide the runner's exit status and pretty-print its JSON error.
+    output = content.strip()
+    if FAILED.search(output) or json_error(output):
+        return True
+    return "\n" in output and any(json_error(line.lstrip()) for line in output.splitlines())
 
 
 def board_activity(steps):
