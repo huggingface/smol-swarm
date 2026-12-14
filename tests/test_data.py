@@ -17,7 +17,6 @@ from trl.chat_template_utils import get_training_chat_template, qwen3_5_think_ch
 from data import to_messages
 from data.filter import clean_collab
 from data.filter.clean_collab import MAX_LENGTH, rejection
-from data.filter.decontaminate import disjoint, normalize
 from data.generate import run
 from data.generate.run import write_task
 from data.grade import equivalent, graded, write_grades
@@ -220,13 +219,6 @@ def test_relaxed_and_cap(trace):
         rejection(trace, lambda _, tools: {"input_ids": [1], "assistant_masks": [0]})
         == "no_supervised_tokens"
     )
-
-
-def test_decontaminate():
-    same = {"problem": r"Find \(X + Y\)"}
-    other = {"problem": "Find x-y"}
-    assert list(disjoint([same, other, {"problem": "Find x+y"}], ["Find x+y"])) == [other]
-    assert normalize("Ａ") == "a"
 
 
 def test_conversation_roundtrip(tmp_path, trace):

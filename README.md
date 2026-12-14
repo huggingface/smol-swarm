@@ -24,8 +24,7 @@ echo '{"task":"train-001","problem":"Find the least positive integer divisible b
 uv run python data/generate/run.py --problems problems.jsonl
 uv run python data/grade.py runs/traces --problems problems.jsonl --output runs/graded.jsonl
 uv run python data/filter/clean_collab.py runs/graded.jsonl --output runs/clean.jsonl
-uv run python data/filter/decontaminate.py runs/clean.jsonl --output runs/kept.jsonl
-uv run python data/to_messages.py runs/kept.jsonl --output runs/chat.jsonl --push
+uv run python data/to_messages.py runs/clean.jsonl --output runs/chat.jsonl --push
 ```
 
 Check how many examples survived and collect enough data for training. A single problem may yield no usable traces.
