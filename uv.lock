@@ -2113,6 +2113,7 @@ source = { editable = "." }
 dependencies = [
     { name = "accelerate" },
     { name = "datasets" },
+    { name = "filelock" },
     { name = "httpx2" },
     { name = "huggingface-hub" },
     { name = "jsonschema" },
@@ -2141,6 +2142,7 @@ dev = [
 requires-dist = [
     { name = "accelerate", specifier = "==1.16.0" },
     { name = "datasets", specifier = "==5.2.0" },
+    { name = "filelock", specifier = "==4.5.3" },
     { name = "httpx2", specifier = "==2.18.1" },
     { name = "huggingface-hub", specifier = ">=2.7.0" },
     { name = "jsonschema", specifier = "==4.26.0" },

@@ -11,7 +11,7 @@ from legion.sweep import _match_cell_tokens, _team_token_budgets
 
 from smol_swarm import MANIFEST, namespace
 from smol_swarm.benchmarks import check_task, manifest, selectors
-from smol_swarm.jobs import agent_count, resolve_paths, run_cell, validate
+from smol_swarm.jobs import agent_count, resolve_paths, run_cell, validate, validate_eval_team
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,7 @@ def evaluate(args, name, owner):
     bench = substitute(config["benchmarks"][name], env)
     spec = path.parent / bench.get("spec", f"specs/{name}.yaml")
     base = substitute(load_spec_yaml(spec.read_text()), env)
+    validate_eval_team(base)
     resolve_paths(base, spec)
     base["model"] = args.model or config.get("model", base["model"])
     base["inference"]["revision"] = args.revision or config.get(

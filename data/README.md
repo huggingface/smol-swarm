@@ -26,12 +26,15 @@ python -c 'import os; from huggingface_hub import create_bucket; create_bucket(o
 git clone https://github.com/huggingface/legion.git runs/legion
 git -C runs/legion checkout --detach e232b7eee4de9c858996434170a9b838b2e5a8a2
 export LEGION_WHEEL_URL="$(runs/legion/scripts/publish-wheel.sh "hf://buckets/$HF_NAMESPACE/legion/dist")"
-runs/legion/scripts/deploy-job.sh "$LEGION_WHEEL_URL" --group smol-swarm --namespace "$HF_NAMESPACE" \
-  --state-url "hf://buckets/$LEGION_STATE_BUCKET/controller/smol-swarm" \
+group="smol-$(openssl rand -hex 6)"
+runs/legion/scripts/deploy-job.sh "$LEGION_WHEEL_URL" --group "$group" --namespace "$HF_NAMESPACE" \
+  --state-url "hf://buckets/$LEGION_STATE_BUCKET/controller/$group" \
   --secret HF_INFERENCE_TOKEN --secret JUDGE_API_KEY --secret JUDGE_BASE_URL --secret JUDGE_MODEL
 ```
 
-Export the printed `LEGION_URL` in this shell, retain `LEGION_TOKEN` securely and use a dedicated controller. The controller and workers run on HF Jobs. Local Python commands coordinate runs, process exports and submit training. The controller defaults to a 48-hour lifetime. Check the [deployment guide](https://github.com/huggingface/legion/blob/e232b7eee4de9c858996434170a9b838b2e5a8a2/docs/deploy-job.md) before renewing it. Cancel the controller Job when finished. The deployment script's `--down` option also deletes controller state.
+**Use one controller per simultaneous run.** Legion reserves role names such as `agent` across a controller. Sequential cells can reuse it. For concurrent runs, deploy in separate shells with distinct groups, state paths and tokens. Export each printed `LEGION_URL` in its own shell and retain the corresponding `LEGION_TOKEN` securely. The runner locks the controller locally through teardown and refuses a controller with registered swarms. Launches on different hosts need separate controllers even when both appear idle.
+
+The controller and workers run on HF Jobs. Local Python commands coordinate runs, process exports and submit training. The controller defaults to a 48-hour lifetime. Check the [deployment guide](https://github.com/huggingface/legion/blob/e232b7eee4de9c858996434170a9b838b2e5a8a2/docs/deploy-job.md) before renewing it. Cancel the controller Job when finished. The deployment script's `--down` option also deletes controller state.
 
 Each team deploys a unique **public board Space** because isolated agents must reach it without the owner's credentials. Use only problems suitable for this setting. The board service manages its own protected authentication snapshots. After swarm teardown the runner checks the replica ID and removes the temporary Space and its snapshot bucket, including on errors. If a Job fails or cleanup warns, check the printed Space ID and remove leftover resources once the workers have stopped. The runner tears down its swarm and model server after export, leaving the shared controller up.
 

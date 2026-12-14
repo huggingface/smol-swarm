@@ -1,5 +1,6 @@
 """Run a fixed Legion cell on an existing HF Jobs controller and export its Trials."""
 
+import hashlib
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import yaml
+from filelock import FileLock, Timeout
 from huggingface_hub import HfApi
 from huggingface_hub.errors import BucketNotFoundError
 from legion import export, voting
@@ -42,6 +44,20 @@ def resolve_paths(cell, path):
             if prompt.get("prompt_file"):
                 source = path.parent / Path(prompt.pop("prompt_file")).expanduser()
                 prompt["prompt"] = source.read_text()
+
+
+def validate_eval_team(cell):
+    """Keep team state private to the cell and all arms on the same checkpoint."""
+    board = (cell.get("resources") or {}).get("message_board") or {}
+    if board.get("url"):
+        raise ValueError(
+            "Evaluation requires a fresh board per cell. Remove resources.message_board.url"
+        )
+    for name, role in (cell.get("agents", {}).get("roles") or {}).items():
+        if role.get("model") is not None or role.get("inference") is not None:
+            raise ValueError(
+                f"Remove model and inference overrides from agents.roles.{name} for evaluation"
+            )
 
 
 def validate(cell):
@@ -77,6 +93,10 @@ def runtime_bucket(owner):
     return bucket
 
 
+class ControllerBusy(RuntimeError):
+    """Legion reserves type names across all swarms on a controller."""
+
+
 def launch(cell, output, timeout):
     """Launch once, retain redacted exports, and release only this cell's compute."""
     controller = urlsplit(os.getenv("LEGION_URL", ""))
@@ -87,6 +107,27 @@ def launch(cell, output, timeout):
         and os.getenv("JUDGE_BASE_URL") != "https://router.huggingface.co/v1"
     ):
         raise ValueError("Deploy and run with JUDGE_BASE_URL=https://router.huggingface.co/v1")
+    # Keep simultaneous local launchers out of the gap before registration.
+    # Other hosts must deploy their own controller and network group.
+    key = hashlib.sha256(controller.hostname.encode()).hexdigest()
+    lock_dir = Path.home() / ".cache/smol-swarm"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(lock_dir / f"{key}.lock", timeout=0)
+    busy = "Controller busy. Use a separate LEGION_URL and network group for each concurrent run."
+    try:
+        lock.acquire()
+    except Timeout:
+        raise ControllerBusy(busy) from None
+    try:
+        client = Client()
+        if client.swarms():
+            raise ControllerBusy(busy)
+        launch_isolated(client, cell, output, timeout)
+    finally:
+        lock.release()
+
+
+def launch_isolated(client, cell, output, timeout):
     name = "smol-" + uuid4().hex[:16]
     cell = deepcopy(cell)
     cell["name"] = name
@@ -104,7 +145,6 @@ def launch(cell, output, timeout):
     public_bucket = cell["bucket_id"]
     cell["bucket_id"] = runtime_bucket(cell["namespace"])
     HfApi().create_bucket(public_bucket, visibility="public", exist_ok=True)
-    client = Client()
     print(f"Launching {name} for {cell['task']['selector']} ({cell['mode']})", flush=True)
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
@@ -345,6 +385,17 @@ def record_budget(path, tokens, team_budget):
         logger.warning("%s serial used %.1f%% of the team token budget", path, 100 * ratio)
 
 
+def check_config(path, config, export_dir):
+    saved = json.loads(path.read_text())
+    if "vote" in config and "vote" not in saved:
+        # Older exports only recorded the voting policy in the parallel summary.
+        summary = export_dir / "summary.json"
+        if summary.is_file():
+            saved["vote"] = json.loads(summary.read_text()).get("vote_enabled", True)
+    if saved != config:
+        raise ValueError(f"Configuration changed for {path.parent}")
+
+
 def run_cell(
     cell,
     output,
@@ -357,6 +408,9 @@ def run_cell(
     vote_enabled=True,
 ):
     """Retain staged attempts across sync failures. Publish the local directory after sync."""
+    config = cell
+    if evaluation and cell["mode"] == "parallel":
+        config = {**cell, "vote": vote_enabled}
     marker = output / "cell.json"
     pending = output.with_name(f".partial-{output.name}-sync")
     work = pending / "export"
@@ -367,11 +421,10 @@ def run_cell(
         raise FileExistsError(output)
     if output.exists():
         if marker.is_file():
-            if json.loads(marker.read_text()) != cell:
-                raise ValueError(f"Configuration changed for {output}")
+            check_config(marker, config, output)
             try:
                 if evaluation:
-                    return checked_arms(cell, output, annotate=True, vote_enabled=vote_enabled)
+                    return checked_arms(cell, output, vote_enabled=vote_enabled)
                 trials(cell, output)
                 return {}
             except (FileNotFoundError, ValueError, KeyError) as error:
@@ -381,8 +434,7 @@ def run_cell(
         logger.warning("Moved incomplete export to %s", partial)
     output.parent.mkdir(parents=True, exist_ok=True)
     if pending.exists():
-        if json.loads((pending / "config.json").read_text()) != cell:
-            raise ValueError(f"Configuration changed for {pending}")
+        check_config(pending / "config.json", config, work)
         arms = (
             checked_arms(cell, work, annotate=True, vote_enabled=vote_enabled) if evaluation else {}
         )
@@ -398,9 +450,9 @@ def run_cell(
             else:
                 trials(cell, export_dir)
                 arms = {}
-            (staged / "config.json").write_text(json.dumps(cell))
+            (staged / "config.json").write_text(json.dumps(config))
             staged.rename(pending)
-    (work / "cell.json").write_text(json.dumps(cell, indent=2))
+    (work / "cell.json").write_text(json.dumps(config, indent=2))
     subprocess.run(["hf", "buckets", "sync", str(work), destination], check=True)
     work.rename(output)
     shutil.rmtree(pending)

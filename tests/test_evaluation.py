@@ -180,7 +180,9 @@ def test_runtime_separate_from_exports(hub, monkeypatch):
 
 def test_release_on_error(monkeypatch, team, tmp_path, hub, caplog):
     client = Mock()
-    client.swarms.side_effect = lambda: [{"swarm": client.swarm.call_args.args[0]}]
+    client.swarms.side_effect = lambda: (
+        [{"swarm": client.swarm.call_args.args[0]}] if client.swarm.called else []
+    )
     client.swarm.side_effect = RuntimeError("controller failure")
     monkeypatch.setenv("LEGION_URL", "https://test--7860.hf.jobs")
     monkeypatch.setattr(jobs, "Client", lambda: client)
@@ -532,10 +534,8 @@ def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector, vote):
     if not selector:
         team.pop("selector")
         team["agents"] = {"roles": {"builder": {"count": 1}, "checker": {"count": 1}}}
-        team["resources"]["message_board"] = {
-            "url": "https://board.example.org",
-            "token_env": "BOARD_TOKEN",
-        }
+        team.pop("resources")
+        team.pop("tools")
     (tmp_path / "custom.yaml").write_text(yaml.safe_dump(team))
     manifest = tmp_path / "manifest.yaml"
     bench = {
@@ -652,3 +652,79 @@ def test_manifest_model_revision_pair(tmp_path, setting):
     path.write_text(setting + "\nbenchmarks: {}\n")
     with pytest.raises(ValueError, match="both model and revision"):
         suite.manifest(path)
+
+
+def test_concurrent_controllers(monkeypatch, team, tmp_path, hub):
+    client = Mock()
+    client.swarms.return_value = []
+    monkeypatch.setattr(jobs, "Client", lambda: client)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LEGION_URL", "https://one--7860.hf.jobs")
+
+    def run(*args):
+        with pytest.raises(jobs.ControllerBusy, match="network group"):
+            jobs.launch(team, tmp_path, 1)
+        with monkeypatch.context() as nested:
+            nested.setenv("LEGION_URL", "https://two--7860.hf.jobs")
+            other = Mock()
+            nested.setattr(jobs, "launch_isolated", other)
+            jobs.launch(team, tmp_path, 1)
+            other.assert_called_once()
+
+    monkeypatch.setattr(jobs, "launch_isolated", run)
+    jobs.launch(team, tmp_path, 1)
+    # A different host can already own this controller after the local lock is released.
+    client.swarms.return_value = [{"swarm": "elsewhere"}]
+    with pytest.raises(jobs.ControllerBusy, match="LEGION_URL"):
+        jobs.launch(team, tmp_path, 1)
+    assert client.swarms.call_count == 3
+    hub.create_bucket.assert_not_called()
+    client.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["url", "model", "inference"])
+def test_eval_rejects_shared_state_and_mixed_checkpoints(team, field, monkeypatch):
+    if field == "url":
+        team["resources"]["message_board"] = {
+            "url": "https://board.example.org",
+            "token_env": "TOKEN",
+        }
+        message = "fresh board"
+    else:
+        override = "other/model" if field == "model" else {"revision": "old"}
+        team["agents"] = {"roles": {"builder": {"count": 2, field: override}}}
+        message = "agents.roles.builder"
+    monkeypatch.setattr(suite, "load_spec_yaml", lambda _: team)
+    with pytest.raises(ValueError, match=message):
+        suite.evaluate(
+            Namespace(model="alice/sft", revision="new", dry_run=True), "smallmath", "alice"
+        )
+
+
+@pytest.mark.parametrize("vote", [True, False])
+def test_resume_keeps_vote_setting(team, tmp_path, monkeypatch, vote):
+    cell = suite.make_arm(team, "parallel")
+    output = tmp_path / "parallel"
+
+    def launch(spec, path, timeout):
+        assert "vote" not in spec
+        write_export(path, spec, 4100, "no_answer")
+
+    def sync(command, check):
+        path = Path(command[-2])
+        assert json.loads((path / "cell.json").read_text())["vote"] is vote
+        assert json.loads((path / "summary.json").read_text())["vote_enabled"] is vote
+
+    shell = Mock(side_effect=sync)
+    monkeypatch.setattr(jobs, "subprocess", SimpleNamespace(run=shell))
+    monkeypatch.setattr(jobs, "launch", launch)
+    jobs.run_cell(cell, output, "destination", vote_enabled=vote)
+    before = (output / "summary.json").read_bytes()
+    with pytest.raises(ValueError, match="Configuration changed"):
+        jobs.run_cell(cell, output, "destination", vote_enabled=not vote, resume=True)
+    (output / "cell.json").write_text(json.dumps(cell))
+    jobs.run_cell(cell, output, "destination", vote_enabled=vote, resume=True)
+    with pytest.raises(ValueError, match="Configuration changed"):
+        jobs.run_cell(cell, output, "destination", vote_enabled=not vote, resume=True)
+    assert before == (output / "summary.json").read_bytes()
+    shell.assert_called_once()

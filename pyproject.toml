@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "accelerate==1.16.0",
     "datasets==5.2.0",
+    "filelock==4.5.3",
     "httpx2==2.18.1",
     "huggingface-hub>=2.7.0",
     "jsonschema==4.26.0",

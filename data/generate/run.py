@@ -15,7 +15,7 @@ from legion.sweep import SweepConfig
 
 from smol_swarm import BENCHMARKS, namespace, rows
 from smol_swarm.benchmarks import check_task
-from smol_swarm.jobs import agent_count, resolve_paths, run_cell, validate
+from smol_swarm.jobs import ControllerBusy, agent_count, resolve_paths, run_cell, validate
 
 logger = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -143,6 +143,8 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("runs/traces"))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if not args.tasks and (args.repo or args.revision):
+        parser.error("--repo and --revision require --tasks")
     if bool(args.repo) != bool(args.revision):
         parser.error("Supply --repo and --revision together")
     owner = namespace(args.dry_run)
@@ -152,8 +154,6 @@ def main():
         if not args.team and not (repo and revision):
             parser.error("Supply --team or both --repo and --revision for existing tasks")
     else:
-        if args.repo or args.revision:
-            parser.error("--repo and --revision require --tasks")
         if not args.problems and not args.dry_run:
             parser.error("Supply --tasks or --problems to submit jobs")
         problems = (
@@ -187,6 +187,8 @@ def generate(cells, root, dry_run):
                 continue
             try:
                 run_cell(cell, output, destination, timeout=timeout, resume=True, evaluation=False)
+            except ControllerBusy as error:
+                raise SystemExit(str(error)) from None
             except Exception as error:  # noqa: BLE001 - isolate each paid cell, report failures at exit
                 logger.error("Generation failed for %s (%s)", task, type(error).__name__)
                 failed.append(task)
