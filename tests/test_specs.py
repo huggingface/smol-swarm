@@ -3,7 +3,7 @@
 import subprocess
 from dataclasses import fields
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import yaml
@@ -270,7 +270,8 @@ def test_training_kernels(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("publish", [True, False])
-def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
+@pytest.mark.parametrize("main_rank,cuda", [(True, True), (False, True), (True, False)])
+def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, tmp_path):
     import sys
     from contextlib import nullcontext
 
@@ -306,14 +307,14 @@ def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
     monkeypatch.setattr(sft, "load_dataset", Mock())
     tokenizer = Mock()
     monkeypatch.setattr(sft, "AutoTokenizer", tokenizer)
-    save = Mock()
-    monkeypatch.setattr(sft, "save_processor", save)
-    trainer = Mock()
+    events = Mock()
+    monkeypatch.setattr(sft, "save_processor", events.save_processor)
+    monkeypatch.setattr(sft, "torch", events.torch)
+    events.torch.cuda.is_available.return_value = cuda
+    trainer = events.trainer
+    trainer.is_world_process_zero.return_value = main_rank
     trainer.processing_class.chat_template = "custom"
     trainer.accelerator.state.fsdp_plugin.fsdp_version = 2
-    trainer.train.side_effect = lambda: save.assert_called_once_with(
-        "alice/custom", "my-pin", "output", "custom"
-    )
     monkeypatch.setattr(sft, "SFTTrainer", Mock(return_value=trainer))
     sft.main()
     sft.load_config.assert_called_once_with(path, "alice")
@@ -321,10 +322,21 @@ def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
     assert config.model_init_kwargs["revision"] == "my-pin"
     assert config.chat_template_path == "staged.jinja"
     tokenizer.from_pretrained.assert_called_once_with("alice/custom", revision="my-pin")
-    save.assert_called_once_with("alice/custom", "my-pin", "output", "custom")
-    trainer.train.assert_called_once_with()
-    assert trainer.save_model.call_count == int(not publish)
-    assert trainer.push_to_hub.call_count == int(publish)
+    expected = [call.trainer.is_world_process_zero()]
+    if main_rank:
+        expected.append(call.save_processor("alice/custom", "my-pin", "output", "custom"))
+    expected.extend(
+        [
+            call.trainer.accelerator.wait_for_everyone(),
+            call.trainer.train(),
+            call.trainer.push_to_hub() if publish else call.trainer.save_model(),
+            call.torch.cuda.is_available(),
+        ]
+    )
+    if cuda:
+        expected.append(call.torch.cuda.synchronize())
+    expected.append(call.trainer.accelerator.wait_for_everyone())
+    assert events.mock_calls == expected
 
 
 def test_custom_launcher_paths(tmp_path, monkeypatch):

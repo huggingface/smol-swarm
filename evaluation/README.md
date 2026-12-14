@@ -46,7 +46,21 @@ The included AoPS Math and SmallMath specs use four agents, a selector, 49,152 o
 
 The SFT checkpoint intentionally ships TRL’s prefix-preserving training template. It retains earlier reasoning blocks across turns for vLLM KV-cache reuse and downstream RL or GRPO. The upstream Qwen base checkpoint uses its original inference template, which drops earlier reasoning. Comparisons therefore include this difference in how the two models render conversation history.
 
-The runner launches one swarm at a time. Each cell starts a GPU Job, so begin with `--limit 1`. AoPS structured verification needs the three judge variables from setup. Use the same judge for both checkpoints. An HF router judge can score differently from the benchmark's default judge.
+### AoPS structured judge
+
+For the pinned [AoPS Math Bench](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) verifier, we recommend [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) through HF Router. Set these variables before deploying the controller. This single-token setup requires Inference Providers access and shares the token with the verifier. Use only trusted verifiers. To limit access, set `JUDGE_API_KEY` to a separate inference-only token instead.
+
+```bash
+export JUDGE_API_KEY="$HF_TOKEN"
+export JUDGE_BASE_URL=https://router.huggingface.co/v1
+export JUDGE_MODEL=deepseek-ai/DeepSeek-V4.1-Flash
+```
+
+In a sample of 250 structured answers requiring a judge, DeepSeek agreed with `gpt-5.6-luna` on 99.6% of the 243 cases with parseable verdicts in both answer orders (Cohen’s κ = 0.96). If DeepSeek is unavailable, set `JUDGE_MODEL` to [`moonshotai/Kimi-K3.1-Pro`](https://huggingface.co/moonshotai/Kimi-K3.1-Pro). Use the same judge for both checkpoints.
+
+### Run the suite
+
+The runner launches one swarm at a time. Each cell starts a GPU Job, so begin with `--limit 1`.
 
 ```bash
 uv run python scripts/run_eval_suite.py --dry-run

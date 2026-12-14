@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+import torch
 import yaml
 from datasets import Features, Json, List, Value, load_dataset
 from kernels import Mode, get_kernelized_layers, get_loaded_kernels
@@ -147,6 +148,10 @@ def main():
         trainer.push_to_hub()
     else:
         trainer.save_model()
+    # Keep every FSDP rank alive until rank zero finishes writing or uploading.
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    trainer.accelerator.wait_for_everyone()
 
 
 if __name__ == "__main__":

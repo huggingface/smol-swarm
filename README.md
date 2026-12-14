@@ -77,9 +77,11 @@ recipes/launch_sft.sh --dry-run
 recipes/launch_sft.sh
 ```
 
-The default Job uses `h200x8` for up to 48 hours and pushes a public `SmolSwarm-9B-SFT` model. Keep the process count at eight when overriding `FLAVOR`.
+The default Job uses `h200x8` for up to 48 hours and pushes a public `SmolSwarm-9B-SFT` model. When overriding `FLAVOR`, match the Accelerate process count to the number of GPUs. For `rtx-pro-6000x4`, pass a copy of the [Accelerate config](recipes/accelerate_configs/fsdp2.yaml) with `num_processes: 4` via `--accelerate-config` and a copy of the SFT config with `gradient_accumulation_steps: 8` via `--config` to keep a global batch of 32.
 
 The [SmolSwarm-9B SFT recipe](recipes/SmolSwarm-9B/sft/config_sft.yaml) trains for three epochs with bf16, SDPA, Liger SwiGLU, cosine decay from 1e-5 after 3% warmup, seed 42 and Trackio logging. Eight ranks × one sequence × four accumulation steps gives a global batch of 32. [FSDP2](recipes/accelerate_configs/fsdp2.yaml) shards each decoder layer across all GPUs and checkpoints activations. TRL supervises assistant tokens only, with no packing and a maximum length of 131,072.
+
+**Attention backend.** `attn_implementation: sdpa` is the portable default for `h200x*` and `rtx-pro-6000x4`. On SM90–SM100 GPUs, including the H200 (SM90), [`kernels-community/flash-attn4`](https://huggingface.co/kernels/kernels-community/flash-attn4/tree/0a7c546c9f20dc266a33e4615962241581886aa6) is an optional optimization. The single-H200 test used `einops`, `apache-tvm-ffi` and `nvidia-cutlass-dsl[cu13]`. Add these dependencies to the project and commit the updated lockfile before launching with that kernel. Keep SDPA on RTX PRO 6000 (SM120). At `head_dim = 256`, the FlashAttention 4 forward kernel exceeds the per-block shared-memory limit during compilation.
 
 Kernel selection can restore Transformers’ RMSNorm implementation after Liger patches it. The locked `kernels` package loads Transformers’ FLA and causal-conv1d training kernels from the Hub. The package lock pins the loader. Kernel code resolves at startup from the FLA v3 and Mamba-SSM v7 branches. Rank zero logs the loaded Hub repositories and commit revisions. Training stops before the first GPU step if either kernel is missing on any of the 24 linear attention layers. To use another compatible model, pass both `--model` and `--model-revision` to the launcher.
 
