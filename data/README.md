@@ -47,12 +47,12 @@ uv run python data/generate/run.py --team runs/team.yaml --tasks tasks.txt --dry
 uv run python data/generate/run.py --team runs/team.yaml --tasks tasks.txt
 uv run python data/grade.py runs/traces --output runs/graded.jsonl
 uv run python data/filter/clean_collab.py runs/graded.jsonl --output runs/clean.jsonl \
-  --model "$MODEL" --model-revision "$REVISION"
+  --model "$MODEL" --model-revision "${REVISION:-main}"
 uv run python data/to_messages.py runs/clean.jsonl --output runs/chat.jsonl \
   --push --dataset my-swarm-sft --config verified
 ```
 
-Set `MODEL` and `REVISION` to your training tokenizer's Hub model ID and commit. Match `--max-length` to your training recipe. Use a fresh run directory for each configuration. The conversion step supports text trajectories from Pi and a TRL-compatible chat template with assistant masks.
+Set `MODEL` to your training tokenizer's Hub model ID. Set `REVISION` if training uses a revision other than `main`. Match `--max-length` to your training recipe. Use a fresh run directory for each configuration. The conversion step supports text trajectories from Pi and a TRL-compatible chat template with assistant masks.
 
 ### SmolSwarm-9B answer-file example
 
