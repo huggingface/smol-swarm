@@ -1,13 +1,66 @@
 # Evaluate the base and trained policies
 
-Use the [HF Jobs controller setup](../data/README.md#deploy-a-controller) and the locked [Legion revision](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2). [benchmarks.yaml](benchmarks.yaml) pins both datasets, the public sandbox image and the base model. Each [spec](specs/) uses reasoning off, temperature 1.0, top-p 1.0, top-k 40 and 262,144 context tokens. No local model server is required.
+After [collecting Harbor traces and grading them](../data/README.md) and [training with TRL and FSDP2](../README.md#use-your-own-tasks-and-model), run the base and trained models on the same held-out tasks. Legion serves each checkpoint on HF Jobs, runs agents in HF Sandboxes and exports evidence for local plots.
+
+## Add a benchmark
+
+Copy a [team spec](specs/) and edit the task, model, serving configuration, prompts and tool settings. Specify at least two fixed agents with `agents.count` or `agents.roles`, a shared loop and a per-agent output budget. All arms use the shared checkpoint. Remove per-role `model` and `inference` overrides. Each team cell needs an isolated board, so the suite rejects a pre-deployed `resources.message_board.url`. Fit the board team on a single worker or omit the board and its tools for multi-worker teams. Adjust `workers.agents_per_worker` and `inference.max_working` accordingly. Keep final instructions usable by independent agents. For tasks without selectable answers, remove the selector. For artifact-only tasks, set `vote: false` in the benchmark entry to omit Vote@k from scoring, plots and CSVs. Voting defaults to enabled.
+
+Add an entry under `benchmarks` in [benchmarks.yaml](benchmarks.yaml), or pass your own file with `--benchmarks` to both commands. An example for a local manifest follows. Replace the dataset, revision, spec and task names with yours.
+
+```yaml
+benchmarks:
+  builds:
+    title: Package builds
+    spec: specs/build.yaml
+    repo: your-username/build-tasks
+    revision: your-dataset-commit
+    tasks: [build-wheel, build-sdist]
+    vote: false
+    solo_prompt: Complete the build following the task instructions.
+    review_prompt: Verify the build and fix any errors.
+```
+
+Spec paths are relative to the manifest. The dataset and revision in the entry override those in the spec. Instead of `tasks`, use `subsets: [all]` for a Hub file named `subsets/all_tasks.jsonl` with a `task` field per row. Optional `count` checks the total. Selectors must be unique. The offline preview uses the first inline task or the spec's sample selector for Hub subsets.
+
+Set top-level `model` and `revision` together to override the spec’s model and inference revision, or omit both. To change checkpoints, pass both `--model` and `--revision`. Keep a separate output directory for each experiment.
+
+```bash
+uv run python scripts/run_eval_suite.py --benchmark builds --dry-run
+uv run python scripts/run_eval_suite.py --benchmark builds --limit 1
+uv run python scripts/run_eval_suite.py --benchmark builds --label sft --model "$MODEL" --revision "$REVISION" --limit 1
+uv run python scripts/plot_results.py --benchmark builds --sft exports/builds/sft --output outputs/builds.png
+```
 
 ## Protocol
 
-1. Run Team@4 with a message board, then parallel@4 with four independent agents. Both use a model selector. The workers receive 49,152 output tokens plus a 2,048-token final turn. Legion reports Team@4 as the mean cooperating agent accuracy. Parallel Trials provide S1, Vote@4, Pass@4 and Select@4.
-2. For each task and checkpoint, read the corresponding Team@4 output count from Legion's export. Use Legion's matching rule for serial solo S4, reserving 2,048 tokens for the final round with at least one regular token. After a timeout, the runner uses the cohort’s recorded output total when available. If there is no measured team budget, it skips that task’s serial run and records it as unmatched in the plot data. A serial agent can stop early, including at the 90-minute limit. Each serial export records the realised serial and team counts and their ratio in `budget.json`. The runner warns when they differ by more than 10%.
+For a team of size *k*, Team@k is the mean accuracy of the cooperating agents. Parallel runs *k* independent agents at the same per-agent budget and reports mean accuracy (S1), any success (Pass@k), plurality voting with fractional credit for ties (Vote@k) and the chosen Trial when a selector is enabled (Select@k).
 
-The runner launches one swarm at a time. Each cell starts a GPU Job, so begin with `--limit 1`. AoPS structured verification needs the three judge variables from setup. Use the same judge for both checkpoints. An HF router judge can score differently from the benchmark's default judge.
+For each task and checkpoint, the serial solo agent gets the measured Team@k output budget. Legion reserves the final turn's tokens with at least one regular token. After a timeout the runner uses the cohort's recorded output total when available. Without a measured budget it skips the serial run and records it as unmatched. The serial agent can stop early or reach the 90-minute limit. Each `budget.json` records the actual serial and team counts and their ratio. The runner warns when they differ by more than 10%.
+
+## SmolSwarm-9B example
+
+Use the [HF Jobs controller setup](../data/README.md#deploy-a-controller) and the locked [Legion revision](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2). [benchmarks.yaml](benchmarks.yaml) pins both datasets, the public sandbox image and the base model. Each [spec](specs/) uses reasoning off, temperature 1.0, top-p 1.0, top-k 40 and 262,144 context tokens. No local model server is required.
+
+The included AoPS Math and SmallMath specs use four agents, a selector, 49,152 output tokens per agent and a 2,048-token final turn.
+
+The SFT checkpoint intentionally ships TRL’s prefix-preserving training template. It retains earlier reasoning blocks across turns for vLLM KV-cache reuse and downstream RL or GRPO. The upstream Qwen base checkpoint uses its original inference template, which drops earlier reasoning. Comparisons therefore include this difference in how the two models render conversation history.
+
+### AoPS structured judge
+
+For the pinned [AoPS Math Bench](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) verifier, we recommend [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) through HF Router. Before deploying the controller, load a dedicated token with only Inference Providers access into `HF_JUDGE_TOKEN` using your secret manager. The verifier sandbox receives `JUDGE_API_KEY`, so never use your write-scoped `HF_TOKEN` for it.
+
+```bash
+export JUDGE_API_KEY="$HF_JUDGE_TOKEN"
+export JUDGE_BASE_URL=https://router.huggingface.co/v1
+export JUDGE_MODEL=deepseek-ai/DeepSeek-V4.1-Flash
+```
+
+In a sample of 250 structured answers requiring a judge, DeepSeek agreed with `gpt-5.6-luna` on 99.6% of the 243 cases with parseable verdicts in both answer orders (Cohen’s κ = 0.96). If DeepSeek is unavailable, set `JUDGE_MODEL` to [`moonshotai/Kimi-K3.1-Pro`](https://huggingface.co/moonshotai/Kimi-K3.1-Pro). Use the same judge for both checkpoints.
+
+### Run the suite
+
+The runner launches one swarm at a time. Each cell starts a GPU Job, so begin with `--limit 1`.
 
 ```bash
 uv run python scripts/run_eval_suite.py --dry-run
@@ -18,19 +71,22 @@ revision=$(uv run python -c 'import sys; from huggingface_hub import model_info;
 uv run python scripts/run_eval_suite.py --benchmark smallmath --label sft --model "$model" --revision "$revision" --resume
 ```
 
-Omit `--benchmark` for both datasets. The local layout is `exports/<benchmark>/<label>/<task>/<mode>/`, mirrored by default to a public bucket under `hf://buckets/${HF_NAMESPACE}/smol-swarm-evals`. The runner checks for a Trial per agent and validates each arm before syncing and writing a local `cell.json` marker. Missing Trials or a broken export stop the run. Resume checks the configuration and evidence, quarantines incomplete exports under `.partial-*` and retries them. After a failed sync it uploads the staged export again without rerunning the agents. Plotting skips these directories. Use a fresh output directory and archive previous bucket exports before changing checkpoints under a label.
+Omit `--benchmark` for every dataset in the manifest. The local layout is `exports/<benchmark>/<label>/<task>/<mode>/`, mirrored by default to a public bucket under `hf://buckets/${HF_NAMESPACE}/smol-swarm-evals`. The runner checks for a Trial per agent and validates each arm before syncing the export, including `cell.json`. Only a successful upload moves the staged directory to its final local path. Missing Trials or a broken export stop the run. Resume checks the configuration and evidence, quarantines incomplete exports under `.partial-*` and retries them. After a failed sync it uploads the staged export again without rerunning the agents. Plotting skips these directories. Use a fresh output directory and archive previous bucket exports before changing checkpoints under a label.
 
-Each team creates an isolated public board Space with a protected snapshot bucket. A full pass creates 1,000 boards per checkpoint, one at a time. The runner removes the corresponding board and verified replica during teardown, even on a failed launch or export. Check for leftover resources after an interrupted run or a cleanup warning.
+Use a dedicated controller and network group for each concurrent run. The runner holds the local lock for up to ten minutes after requesting deletion while Legion drains the swarm. If deletion takes longer, the runner preserves the export and warns. The next launch refuses a controller with any registered swarm. Check each listed name with `legion status NAME`. Wait for active work to finish. Only if you confirm that a swarm is an abandoned run you own, remove it with `legion stop NAME --delete` and wait for it to disappear before resuming.
+
+Each example team creates an isolated public board Space with a protected snapshot bucket. A full pass over the example benchmarks creates 1,000 boards per checkpoint, one at a time. The runner removes the corresponding board and verified replica during teardown, even on a failed launch or export. Check for leftover resources after an interrupted run or a cleanup warning.
 
 ## Scored failures
 
-A complete cohort stays in the evaluation even when Legion leaves metrics empty. Resume never redraws these attempts. See the per-task `outcome` in `summary.json` and the plot CSV.
+A complete cohort stays in the evaluation when a vote is unscorable or an agent reaches its deadline. Resume keeps those attempts. Other failures, including a lost worker or an environment timeout alongside an agent timeout, invalidate the export and require a retry. See the per-task `outcome` in `summary.json` and the plot CSV.
 
-- `no_answer` gives Vote@4 zero accuracy and the same cost as Pass@4 when no canonical answers exist.
+- `no_answer` gives Vote@k zero accuracy and the same cost as Pass@k when no canonical answers exist and all Trials were incorrect.
 - `contradictory_vote` preserves a null vote score when identical answers received conflicting grades.
-- `timeout` preserves null scores and any available measured token usage. The cohort total appears on each Trial and is counted once.
+- `unextractable_vote` marks a null vote when a correct Trial lacks a canonical answer.
+- `timeout` requires an `AgentTimeoutError` on every expired Trial and grades on all other Trials. Each agent gets credit for a recorded reward of at least one. A missing timeout reward scores zero and abstains from voting. A correct Trial without a canonical answer makes the vote unscorable even during a timeout. Team and S1 average the agents' scores, Pass credits any success, Vote uses Legion's plurality rule and Select uses the recorded choice. Serial uses its own Trial. Timeout costs use the recorded cohort output once per arm, divided by team size for S1.
 
-Plots report a conservative accuracy lower bound. Null scores from timeouts and disputed votes count as zero. Cost and latency averages use available measurements. Unmatched serial runs contribute to neither accuracy nor costs. Inspect the CSV for coverage before comparing checkpoints.
+Accuracy includes every task. Missing scores and unmatched serial attempts count as zero, giving a lower bound. For each of output tokens and latency, means use only tasks measured in every arm and both checkpoints when comparing runs. The figure lists the task count for each metric. Plotting stops if either measurement has no common tasks. The CSV records each arm's `tokens_measured` and `minutes_measured` counts, per-task `tokens_included` and `minutes_included` flags and the checkpoint's `unmatched_count`.
 
 ## Plot
 
@@ -40,6 +96,6 @@ bucket="hf://buckets/$HF_NAMESPACE/smol-swarm-evals/smallmath"
 uv run python scripts/plot_results.py "$bucket/base" --sft "$bucket/sft" --title "SmallMath · Qwen3.5-9B and SmolSwarm-9B" --output outputs/comparison.png
 ```
 
-Each input is a single checkpoint's root of Legion `summary.json` files or a previously written CSV. Plots require aligned tasks and common replay rates. Error bars show 95% task bootstrap intervals from 2,000 resamples. The two-panel figure shows observed four-agent points and S1, with the top axis in units of mean S1 output. The three-panel figure compares accuracy, output tokens and derived minutes. Both save their per-task data alongside the PNG.
+Each input is a single checkpoint's root of Legion `summary.json` files or a previously written CSV. Plots require aligned tasks and common replay rates. Error bars show 95% task bootstrap intervals from 2,000 resamples. The two-panel figure shows observed team and independent runs and S1, with the top axis in units of mean S1 output. The three-panel figure compares accuracy, output tokens and derived minutes. Both save their per-task data alongside the PNG.
 
-[Legion derives latency](https://github.com/huggingface/legion/blob/e232b7eee4de9c858996434170a9b838b2e5a8a2/docs/results.md) by replaying token usage and message dependencies at configured rates. These estimates exclude queue time and Job startup. Select@4 includes selector overhead.
+[Legion derives latency](https://github.com/huggingface/legion/blob/e232b7eee4de9c858996434170a9b838b2e5a8a2/docs/results.md) by replaying token usage and message dependencies at configured rates. These estimates exclude queue time and Job startup. Select@k includes selector overhead on complete runs. After timeouts its cost uses the cohort total.

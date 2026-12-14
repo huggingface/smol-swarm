@@ -7,8 +7,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-BENCHMARKS = yaml.safe_load((ROOT / "evaluation/benchmarks.yaml").read_text())
-RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config_sft.yaml"
+MANIFEST = ROOT / "evaluation/benchmarks.yaml"
+BENCHMARKS = yaml.safe_load(MANIFEST.read_text())
 
 
 def namespace(dry_run=False):

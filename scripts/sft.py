@@ -1,17 +1,22 @@
 """Fine-tune the text policy under Accelerate FSDP2 and publish the model and Trackio metrics."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 
+import torch
 import yaml
-from datasets import load_dataset
+from datasets import Features, Json, List, Value, load_dataset
 from kernels import Mode, get_kernelized_layers, get_loaded_kernels
 from transformers import AutoProcessor, AutoTokenizer, TrainerCallback
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
 from trl import SFTConfig, SFTTrainer
 
-from smol_swarm import BENCHMARKS, RECIPE, namespace
+from smol_swarm import BENCHMARKS, ROOT, namespace
+from smol_swarm.templates import set_training_template
+
+RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config_sft.yaml"
 
 
 def load_config(path, owner):
@@ -26,7 +31,10 @@ class CheckKernels(TrainerCallback):
     """Check actual per-layer dispatch after FSDP has placed the model on each GPU."""
 
     def on_train_begin(self, args, state, control, model, **kwargs):
-        if args.device.type != "cuda":
+        if (
+            args.device.type != "cuda"
+            or model.config.get_text_config().model_type != "qwen3_5_text"
+        ):
             return
         # FSDP's RAM-efficient loader may initially kernelize on CPU or meta.
         model.set_use_kernels(True, mode=Mode.TRAINING, device_map={"": args.device})
@@ -52,15 +60,44 @@ class CheckKernels(TrainerCallback):
             )
 
 
-def save_processor(model, revision, output_dir):
-    """Include both vision preprocessors while keeping TRL's text-only tokenizer."""
+def apply_training_template(tokenizer, config):
+    """Keep the prefix-preserving template active beyond TRL dataset preprocessing."""
+    if config.chat_template_path is not None:
+        return  # SFTTrainer resolves the user's local Jinja file or Hub template.
+    set_training_template(
+        tokenizer, assistant_only_loss=config.assistant_only_loss, log=config.process_index == 0
+    )
+
+
+def decode_conversations(data):
+    """Accept JSON-encoded conversation columns as well as native Hub lists."""
+    encoded = [key for key in ("messages", "tools") if data.features.get(key) == Value("string")]
+    if not encoded:
+        return data
+    features = Features({**data.features, **{key: List(Json()) for key in encoded}})
+    return data.map(
+        lambda row: {key: json.loads(row[key]) for key in encoded},
+        features=features,
+        writer_batch_size=32,
+        desc="Decode conversation JSON",
+    )
+
+
+def save_processor(model, revision, output_dir, chat_template):
+    """Save the trainer's active template alongside the original vision preprocessors."""
     processor = AutoProcessor.from_pretrained(model, revision=revision)
+    processor.chat_template = chat_template
+    if getattr(processor, "tokenizer", None) is not None:
+        processor.tokenizer.chat_template = chat_template
     processor.save_pretrained(output_dir)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=RECIPE)
+    parser.add_argument(
+        "--chat-template", help="Override chat_template_path with a staged Jinja file"
+    )
     parser.add_argument("--dataset", help="Default to the caller's smol-swarm-sft dataset")
     parser.add_argument("--dataset-config", default="clean_relaxed_collab")
     parser.add_argument("--dataset-revision", default="main")
@@ -71,36 +108,50 @@ def main():
         parser.error("Supply --model-revision for a custom --model")
     owner = namespace()
     config = load_config(args.config, owner)
+    if args.chat_template:
+        config.chat_template_path = args.chat_template
+    config.model_init_kwargs = config.model_init_kwargs or {}
     if args.model_revision:
         config.model_init_kwargs["revision"] = args.model_revision
-    revision = config.model_init_kwargs["revision"]
-    if int(os.environ.get("WORLD_SIZE", "1")) != 8:
-        parser.error("Use recipes/launch_sft.sh for the eight-process recipe")
+    revision = config.model_init_kwargs.get("revision")
+    if not revision:
+        parser.error("Supply --model-revision or model_init_kwargs.revision")
+    if int(os.environ.get("WORLD_SIZE", "1")) < 2:
+        parser.error("Use recipes/launch_sft.sh for distributed FSDP2 training")
     data = load_dataset(
         args.dataset or f"{owner}/smol-swarm-sft",
         args.dataset_config,
         revision=args.dataset_revision,
         split="train",
     )
+    with config.main_process_first(desc="decode conversations"):
+        data = decode_conversations(data)
     tokenizer = AutoTokenizer.from_pretrained(args.model, revision=revision)
+    apply_training_template(tokenizer, config)
     trainer = SFTTrainer(
         model=args.model,
         args=config,
         train_dataset=data,
         processing_class=tokenizer,
-        callbacks=[CheckKernels()],
+        callbacks=[CheckKernels()] if config.model_init_kwargs.get("use_kernels") else [],
     )
     plugin = trainer.accelerator.state.fsdp_plugin
     if not plugin or plugin.fsdp_version != 2 or not plugin.activation_checkpointing:
         raise RuntimeError("Expected FSDP2 with activation checkpointing")
     if trainer.is_world_process_zero():
-        save_processor(args.model, revision, config.output_dir)
+        save_processor(
+            args.model, revision, config.output_dir, trainer.processing_class.chat_template
+        )
     trainer.accelerator.wait_for_everyone()
     trainer.train()
     if config.push_to_hub:
         trainer.push_to_hub()
     else:
         trainer.save_model()
+    # Keep every FSDP rank alive until rank zero finishes writing or uploading.
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    trainer.accelerator.wait_for_everyone()
 
 
 if __name__ == "__main__":

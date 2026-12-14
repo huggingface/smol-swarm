@@ -1,6 +1,7 @@
-"""Materialize a math task matrix and launch one HF Jobs swarm per problem."""
+"""Launch a Legion team on existing Harbor tasks or upload answer-file problems."""
 
 import argparse
+import json
 import logging
 import re
 import tempfile
@@ -13,7 +14,8 @@ from legion.profiles import overlay
 from legion.sweep import SweepConfig
 
 from smol_swarm import BENCHMARKS, namespace, rows
-from smol_swarm.jobs import run_cell, validate
+from smol_swarm.benchmarks import check_task
+from smol_swarm.jobs import ControllerBusy, agent_count, resolve_paths, run_cell, validate
 
 logger = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -70,64 +72,124 @@ timeout_sec = 180
 ''')
 
 
-def plan(tasks, owner, revision):
+def plan(tasks, owner, revision=None, *, team=None, repo=None):
+    """Render a fixed team per selector. Custom specs own their tools and export bucket."""
     sweep = SweepConfig.model_validate(load_spec_yaml((HERE / "sweep.yaml").read_text()))
-    team = load_spec_yaml((HERE / sweep.spec).read_text())
-    base = overlay(team, sweep.overrides)
-    template = sweep.matrix["problem"]["first"]
+    path = team or HERE / sweep.spec
+    base = load_spec_yaml(path.read_text())
+    if team is None:
+        base = overlay(overlay(base, sweep.overrides), sweep.matrix["problem"]["first"])
+    if repo:
+        base["task"]["repo"] = repo
+    if revision:
+        base["task"]["revision"] = revision
     for task in tasks:
         env = {
             "HF_NAMESPACE": owner,
             "TRAIN_TASK": task,
-            "TRAIN_REVISION": revision,
             "BOARD_SPACE": "smol-preview",
         }
-        cell = substitute(overlay(base, template), env)
+        if revision:
+            env["TRAIN_REVISION"] = revision
+        cell = substitute(base, env)
+        cell["task"]["selector"] = check_task(task)
+        cell.setdefault("mode", "team")
+        cell["namespace"] = owner
+        cell.setdefault("bucket_id", f"{owner}/smol-swarm-traces")
+        if not cell["bucket_id"].startswith(f"{owner}/"):
+            raise ValueError("Export bucket must use HF_NAMESPACE")
+        resolve_paths(cell, path)
         validate(cell)
         yield cell, sweep.run_timeout
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--problems", type=Path, help="JSONL with task, problem and reference")
-    parser.add_argument("--output", type=Path, default=Path("runs/traces"))
-    parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args()
-    if not args.problems and not args.dry_run:
-        parser.error("--problems is required to submit jobs")
-    owner = namespace(args.dry_run)
-    repo = f"{owner}/smol-swarm-tasks"
-    problems = (
-        rows(args.problems)
-        if args.problems
-        else [{"task": "train-001", "problem": "Compute 2+2.", "reference": "4"}]
-    )
+def task_list(path):
+    tasks = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line:
+            tasks.append(check_task(json.loads(line)["task"] if line.startswith("{") else line))
+    if not tasks or len(set(tasks)) != len(tasks):
+        raise ValueError("Expected a nonempty list of unique tasks")
+    return tasks
+
+
+def upload_problems(problems, repo, dry_run):
     tasks = []
     with tempfile.TemporaryDirectory() as directory:
         for row in problems:
             write_task(Path(directory), row)
             tasks.append(row["task"])
         if not tasks:
-            parser.error("No problems")
+            raise ValueError("No problems")
         revision = "0" * 40
-        if not args.dry_run:
+        if not dry_run:
             api = HfApi()
             api.create_repo(repo, repo_type="dataset", private=False, exist_ok=True)
             revision = api.upload_folder(
                 repo_id=repo, repo_type="dataset", folder_path=directory
             ).oid
+    return tasks, revision
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--problems", type=Path, help="JSONL with task, problem and reference")
+    source.add_argument("--tasks", type=Path, help="One selector or JSON object with task per line")
+    parser.add_argument("--team", type=Path, help="Legion team YAML")
+    parser.add_argument("--repo", help="Override task.repo for existing Harbor tasks")
+    parser.add_argument("--revision", help="Override task.revision for existing Harbor tasks")
+    parser.add_argument("--output", type=Path, default=Path("runs/traces"))
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    if not args.tasks and (args.repo or args.revision):
+        parser.error("--repo and --revision require --tasks")
+    if bool(args.repo) != bool(args.revision):
+        parser.error("Supply --repo and --revision together")
+    owner = namespace(args.dry_run)
+    if args.tasks:
+        tasks = task_list(args.tasks)
+        repo, revision = args.repo, args.revision
+        if not args.team and not (repo and revision):
+            parser.error("Supply --team or both --repo and --revision for existing tasks")
+    else:
+        if not args.problems and not args.dry_run:
+            parser.error("Supply --tasks or --problems to submit jobs")
+        problems = (
+            rows(args.problems)
+            if args.problems
+            else [{"task": "train-001", "problem": "Return the word ready.", "reference": "ready"}]
+        )
+        repo = f"{owner}/smol-swarm-tasks"
+        tasks, revision = upload_problems(problems, repo, args.dry_run)
+    # Only the answer-file example uses the sweep's worked-example prompts.
+    team = args.team or (HERE / "team.yaml" if args.tasks else None)
+    try:
+        generate(plan(tasks, owner, revision, team=team, repo=repo), args.output, args.dry_run)
+    except ValueError as error:
+        parser.error(str(error))
+
+
+def generate(cells, root, dry_run):
     failed = []
-    for cell, timeout in plan(tasks, owner, revision):
+    for cell, timeout in cells:
         task = cell["task"]["selector"]
-        destination = f"hf://buckets/{cell['bucket_id']}/exports/{revision}/{task}"
-        print(f"{task} | team@4 | {destination}")
-        if not args.dry_run:
-            output = args.output / task
+        pin = cell["task"].get("revision", "main")
+        destination = f"hf://buckets/{cell['bucket_id']}/exports/{pin}/{task}"
+        print(
+            f"{cell['task']['repo']}@{pin} | {task} | {cell['mode']}@{agent_count(cell)} | {destination}"
+        )
+        if not dry_run:
+            output = root / task
             if (output / "cell.json").is_file() or (output / "index.jsonl").is_file():
                 print(f"Skipping existing export for {task}")
                 continue
             try:
                 run_cell(cell, output, destination, timeout=timeout, resume=True, evaluation=False)
+            except ControllerBusy as error:
+                previous = f" Failed tasks: {', '.join(failed)}." if failed else ""
+                raise SystemExit(f"Stopped at {task}. {error}{previous}") from None
             except Exception as error:  # noqa: BLE001 - isolate each paid cell, report failures at exit
                 logger.error("Generation failed for %s (%s)", task, type(error).__name__)
                 failed.append(task)

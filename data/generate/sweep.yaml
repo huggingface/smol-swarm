@@ -2,6 +2,13 @@
 spec: team.yaml
 overrides:
   bucket_id: ${HF_NAMESPACE}/smol-swarm-traces
+  # Answer-file prompts for the SmolSwarm-9B worked example.
+  loop:
+    prompt: >-
+      Read the board, post your plan, and check a teammate's solution independently.
+      Share evidence and disagreements. Write your final answer to /app/answer.txt.
+    final:
+      prompt: Leave just your final answer in /app/answer.txt and stop.
 matrix:
   problem:
     first:

@@ -3,7 +3,7 @@
 import subprocess
 from dataclasses import fields
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import yaml
@@ -18,8 +18,8 @@ from transformers.models.qwen3_5 import modeling_qwen3_5
 from trl import SFTConfig
 
 from data.generate.run import plan
-from scripts.sft import load_config
-from smol_swarm import BENCHMARKS, RECIPE, ROOT
+from scripts.sft import RECIPE, load_config
+from smol_swarm import BENCHMARKS, ROOT
 
 ENV = {"HF_NAMESPACE": "alice", "BOARD_SPACE": "board", "TRAIN_REVISION": "d" * 40}
 GEN = ROOT / "data/generate"
@@ -50,6 +50,8 @@ def test_legion(path, tmp_path):
     for key, value in BENCHMARKS["sampling"].items():
         assert getattr(spec.inference, key) == value
     bundle = build_tool_bundle(spec.tools_dir, spec.tools, tmp_path / "bundle")
+    # HF Jobs rebuilds this bundle from the pinned Legion worker environment.
+    assert bundle.sha256 == "cb61f3d7b143485058cd4de0e64970683142a8e3ea62751ba1b4974a210f1193"
     manifest = {
         "registry_commit": spec.task.revision,
         "dataset": spec.task.repo,
@@ -127,28 +129,110 @@ def test_launcher_trackio(monkeypatch):
     assert "--label project=sft" in output
 
 
-def test_model_publication(tmp_path):
+@pytest.mark.parametrize("rank", [0, 1])
+def test_training_template_resolution(monkeypatch, capsys, rank):
+    from scripts import sft
+
+    resolve = Mock(side_effect=["training", None])
+    monkeypatch.setattr("smol_swarm.templates.get_training_chat_template", resolve)
+    tokenizer = SimpleNamespace(chat_template="original")
+    config = SimpleNamespace(chat_template_path=None, process_index=rank, assistant_only_loss=True)
+    sft.apply_training_template(tokenizer, config)
+    resolve.assert_called_once_with(tokenizer, require_prefix_preservation=True)
+    assert tokenizer.chat_template == "training"
+    assert ("prefix-preserving" in capsys.readouterr().out) == (rank == 0)
+    sft.apply_training_template(tokenizer, config)
+    assert tokenizer.chat_template == "training"
+    config.chat_template_path = "custom.jinja"
+    sft.apply_training_template(tokenizer, config)
+    assert resolve.call_count == 2
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_model_publication(tmp_path, explicit, caplog):
+    import torch
+    from datasets import Dataset
+    from tokenizers.pre_tokenizers import ByteLevel
     from transformers import (
         AutoProcessor,
+        GPT2Config,
+        GPT2LMHeadModel,
         Qwen2VLImageProcessor,
         Qwen3_5Tokenizer,
         Qwen3VLProcessor,
         Qwen3VLVideoProcessor,
     )
+    from trl import SFTTrainer
+    from trl.chat_template_utils import (
+        has_generation_markers,
+        is_chat_template_prefix_preserving,
+        is_chat_template_stop_token_trained,
+        qwen3_5_nothink_training_chat_template,
+        qwen3_5_think_chat_template,
+        qwen3_5_think_training_chat_template,
+    )
 
-    from scripts.sft import save_processor
+    from scripts.sft import apply_training_template, save_processor
 
     model = tmp_path / "model"
     output = tmp_path / "checkpoint"
     processor = Qwen3VLProcessor(
         image_processor=Qwen2VLImageProcessor(),
         video_processor=Qwen3VLVideoProcessor(),
-        tokenizer=Qwen3_5Tokenizer(),
+        tokenizer=Qwen3_5Tokenizer(
+            vocab={token: i for i, token in enumerate(ByteLevel.alphabet())},
+            eos_token="<|im_end|>",
+            chat_template=qwen3_5_think_chat_template,
+        ),
+        chat_template=qwen3_5_think_chat_template,
     )
     processor.save_pretrained(model)
-    save_processor(model, "main", output)
-    processor.tokenizer.save_pretrained(output)
+    tokenizer = processor.tokenizer
+    expected = qwen3_5_think_training_chat_template
+    path = tmp_path / "custom.jinja"
+    if explicit:
+        expected = qwen3_5_nothink_training_chat_template
+        path.write_text(expected)
+    config = SFTConfig(
+        output_dir=str(output),
+        use_cpu=True,
+        report_to="none",
+        bf16=False,
+        assistant_only_loss=True,
+        chat_template_path=str(path) if explicit else None,
+    )
+    apply_training_template(tokenizer, config)
+    messages = [
+        {"role": "user", "content": "Say hello."},
+        {"role": "assistant", "content": "Hello!"},
+    ]
+    data = Dataset.from_dict({"messages": [messages]})
+    trainer = SFTTrainer(
+        model=GPT2LMHeadModel(GPT2Config(vocab_size=len(tokenizer), n_embd=8, n_head=1, n_layer=1)),
+        args=config,
+        processing_class=tokenizer,
+        train_dataset=data,
+    )
+    active = trainer.processing_class
+    assert active.chat_template == expected
+    assert trainer.chat_template is None  # No transient preprocessing override needed.
+    assert has_generation_markers(expected)
+    assert is_chat_template_prefix_preserving(active)
+    assert is_chat_template_stop_token_trained(active)
+    assert "does not include the assistant turn" not in caplog.text
+    batch = trainer.data_collator([trainer.train_dataset[0]])
+    supervised = batch["labels"][0]
+    text = active.decode(supervised[supervised != -100])
+    assert "Hello!" in text and "Say hello." not in text
+    with torch.no_grad():
+        assert torch.isfinite(trainer.compute_loss(trainer.model, batch))
+
+    save_processor(model, "main", output, active.chat_template)
     saved = AutoProcessor.from_pretrained(output)
+    assert saved.chat_template == saved.tokenizer.chat_template == expected
+    trainer.save_model()
+    saved = AutoProcessor.from_pretrained(output)
+    assert saved.chat_template == saved.tokenizer.chat_template == expected
     assert isinstance(saved, Qwen3VLProcessor)
     assert isinstance(saved.image_processor, Qwen2VLImageProcessor)
     assert isinstance(saved.video_processor, Qwen3VLVideoProcessor)
@@ -172,6 +256,10 @@ def test_training_kernels(monkeypatch, capsys):
     with torch.device("meta"):
         layer = modeling_qwen3_5.Qwen3_5GatedDeltaNet(Qwen3_5TextConfig(), 0)
     model.named_modules.return_value = [("delta", layer)]
+    model.config.get_text_config.return_value.model_type = "llama"
+    callback.on_train_begin(args, state, None, model)
+    model.set_use_kernels.assert_not_called()
+    model.config.get_text_config.return_value.model_type = Qwen3_5TextConfig.model_type
     model.config.get_text_config.return_value.layer_types = ["linear_attention"]
     with pytest.raises(RuntimeError, match="Missing training kernels"):
         callback.on_train_begin(args, state, None, model)
@@ -182,8 +270,10 @@ def test_training_kernels(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("publish", [True, False])
-def test_custom_revision_and_single_save(monkeypatch, publish):
+@pytest.mark.parametrize("main_rank,cuda", [(True, True), (False, True), (True, False)])
+def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, tmp_path):
     import sys
+    from contextlib import nullcontext
 
     from scripts import sft
 
@@ -192,26 +282,159 @@ def test_custom_revision_and_single_save(monkeypatch, publish):
     monkeypatch.setattr(sys, "argv", ["sft.py", "--model", "alice/custom"])
     with pytest.raises(SystemExit):
         sft.main()
-    monkeypatch.setattr(sys, "argv", [*sys.argv, "--model-revision", "my-pin"])
-    config = SimpleNamespace(
-        model_init_kwargs={"revision": "old"}, output_dir="output", push_to_hub=publish
+    path = tmp_path / "custom.yaml"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            *sys.argv,
+            "--model-revision",
+            "my-pin",
+            "--config",
+            str(path),
+            "--chat-template",
+            "staged.jinja",
+        ],
     )
-    monkeypatch.setattr(sft, "load_config", lambda *args: config)
+    config = SimpleNamespace(
+        model_init_kwargs={"revision": "old"},
+        output_dir="output",
+        push_to_hub=publish,
+        chat_template_path="custom.jinja",
+        main_process_first=Mock(return_value=nullcontext()),
+    )
+    monkeypatch.setattr(sft, "load_config", Mock(return_value=config))
     monkeypatch.setattr(sft, "load_dataset", Mock())
     tokenizer = Mock()
     monkeypatch.setattr(sft, "AutoTokenizer", tokenizer)
-    save = Mock()
-    monkeypatch.setattr(sft, "save_processor", save)
-    trainer = Mock()
+    events = Mock()
+    monkeypatch.setattr(sft, "save_processor", events.save_processor)
+    monkeypatch.setattr(sft, "torch", events.torch)
+    events.torch.cuda.is_available.return_value = cuda
+    trainer = events.trainer
+    trainer.is_world_process_zero.return_value = main_rank
+    trainer.processing_class.chat_template = "custom"
     trainer.accelerator.state.fsdp_plugin.fsdp_version = 2
-    trainer.train.side_effect = lambda: save.assert_called_once_with(
-        "alice/custom", "my-pin", "output"
-    )
     monkeypatch.setattr(sft, "SFTTrainer", Mock(return_value=trainer))
     sft.main()
+    sft.load_config.assert_called_once_with(path, "alice")
+    assert not sft.SFTTrainer.call_args.kwargs["callbacks"]
     assert config.model_init_kwargs["revision"] == "my-pin"
+    assert config.chat_template_path == "staged.jinja"
     tokenizer.from_pretrained.assert_called_once_with("alice/custom", revision="my-pin")
-    save.assert_called_once_with("alice/custom", "my-pin", "output")
-    trainer.train.assert_called_once_with()
-    assert trainer.save_model.call_count == int(not publish)
-    assert trainer.push_to_hub.call_count == int(publish)
+    expected = [call.trainer.is_world_process_zero()]
+    if main_rank:
+        expected.append(call.save_processor("alice/custom", "my-pin", "output", "custom"))
+    expected.extend(
+        [
+            call.trainer.accelerator.wait_for_everyone(),
+            call.trainer.train(),
+            call.trainer.push_to_hub() if publish else call.trainer.save_model(),
+            call.torch.cuda.is_available(),
+        ]
+    )
+    if cuda:
+        expected.append(call.torch.cuda.synchronize())
+    expected.append(call.trainer.accelerator.wait_for_everyone())
+    assert events.mock_calls == expected
+
+
+def test_custom_launcher_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    config = tmp_path / "custom recipe.yaml"
+    config.write_text("output_dir: custom\n")
+    template = tmp_path / "my template.jinja"
+    template.write_text("{{ messages }}")
+    output = subprocess.check_output(
+        [
+            ROOT / "recipes/launch_sft.sh",
+            "--chat-template",
+            template,
+            "--config",
+            config,
+            "--accelerate-config",
+            ROOT / "recipes/accelerate_configs/fsdp2.yaml",
+            "--model",
+            "alice/custom",
+            "--model-revision",
+            "new",
+            "--dry-run",
+        ],
+        cwd=tmp_path,
+        text=True,
+    )
+    assert "train selected-accelerate.yaml" in output
+    assert "--chat-template selected-chat-template.jinja" in output
+    assert "--config selected-sft.yaml" in output and "--model alice/custom" in output
+    assert "--model-revision new" in output
+
+
+@pytest.mark.parametrize("assistant_only", [True, False])
+def test_unknown_tool_template_fallback(assistant_only, caplog):
+    from tokenizers.pre_tokenizers import ByteLevel
+    from transformers import Qwen3_5Tokenizer
+    from trl.chat_template_utils import is_chat_template_prefix_preserving, supports_tool_calling
+
+    from scripts.sft import apply_training_template
+
+    # A turn count in the prompt changes the prefix as soon as a tool replies.
+    custom = """{{ messages|length }}
+    {% for m in messages %}
+    {% if m.role == 'assistant' %}
+    {% generation %}{{ m.content }}{{ m.tool_calls|default([])|tojson }}{% endgeneration %}
+    {% else %}{{ m.content }}{% endif %}
+    {% endfor %}"""
+    tokenizer = Qwen3_5Tokenizer(
+        vocab={token: i for i, token in enumerate(ByteLevel.alphabet())}, chat_template=custom
+    )
+    assert supports_tool_calling(tokenizer)
+    assert not is_chat_template_prefix_preserving(tokenizer)
+    config = SimpleNamespace(
+        chat_template_path=None, process_index=0, assistant_only_loss=assistant_only
+    )
+    apply_training_template(tokenizer, config)
+    assert "chat_template_path" in caplog.text
+    assert tokenizer.chat_template == custom
+    encoded = tokenizer.apply_chat_template(
+        [{"role": "user", "content": "prompt"}, {"role": "assistant", "content": "response"}],
+        return_dict=True,
+        return_assistant_tokens_mask=True,
+    )
+    assert any(encoded["assistant_masks"])
+    if assistant_only:
+        tokenizer.chat_template = custom.replace("{% generation %}", "").replace(
+            "{% endgeneration %}", ""
+        )
+        with pytest.raises(ValueError, match="generation markers"):
+            apply_training_template(tokenizer, config)
+    tokenizer.chat_template = None
+    with pytest.raises(ValueError, match="chat_template_path"):
+        apply_training_template(tokenizer, config)
+
+
+def test_json_conversation_columns():
+    import json
+
+    from datasets import Dataset
+
+    from scripts.sft import decode_conversations
+
+    example = {
+        "messages": [{"role": "user", "content": "test"}, {"role": "assistant", "content": "ok"}],
+        "tools": [{"type": "function", "function": {"name": "read"}}],
+    }
+    raw = Dataset.from_list([{k: json.dumps(v) for k, v in example.items()}])
+    data = decode_conversations(raw)
+    assert data[0] == example
+    assert decode_conversations(data) is data
+
+
+def test_example_train_and_eval_prompts_match():
+    [(cell, _)] = plan(["example"], "alice", "d" * 40)
+    train = Spec.model_validate(cell).loop
+    for name in ("aops-math", "smallmath"):
+        evaluation = Spec.load(EVAL / f"{name}.yaml", env=ENV).loop
+        assert train.prompt == evaluation.prompt
+        assert train.final.prompt == evaluation.final.prompt
+    generic = Spec.load(GEN / "team.yaml", env=ENV).loop
+    assert "answer.txt" not in generic.prompt + generic.final.prompt

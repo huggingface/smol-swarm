@@ -9,12 +9,18 @@ sampling:
   context_window: 262144
 benchmarks:
   aops-math:
+    spec: specs/aops-math.yaml
+    solo_prompt: Solve the problem and write your final answer to /app/answer.txt.
+    review_prompt: Check the solution independently and update /app/answer.txt if needed.
     repo: HuggingFaceSwarms/aops-math-bench
     revision: 0cd05e07eaa989a2ea4646ca3683d42977790309
     subsets: [numeric, structured]
     count: 400
     export: hf://buckets/${HF_NAMESPACE}/smol-swarm-evals/aops-math
   smallmath:
+    spec: specs/smallmath.yaml
+    solo_prompt: Solve the problem and write your final answer to /app/answer.txt.
+    review_prompt: Check the solution independently and update /app/answer.txt if needed.
     repo: HuggingFaceSwarms/SmallMath
     revision: 8b3dbdfcee4ab4ac5ae27e3c82086e68307c44a2
     subsets: [all]

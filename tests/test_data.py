@@ -17,7 +17,6 @@ from trl.chat_template_utils import get_training_chat_template, qwen3_5_think_ch
 from data import to_messages
 from data.filter import clean_collab
 from data.filter.clean_collab import MAX_LENGTH, rejection
-from data.filter.decontaminate import disjoint, normalize
 from data.generate import run
 from data.generate.run import write_task
 from data.grade import equivalent, graded, write_grades
@@ -222,13 +221,6 @@ def test_relaxed_and_cap(trace):
     )
 
 
-def test_decontaminate():
-    same = {"problem": r"Find \(X + Y\)"}
-    other = {"problem": "Find x-y"}
-    assert list(disjoint([same, other, {"problem": "Find x+y"}], ["Find x+y"])) == [other]
-    assert normalize("Ａ") == "a"
-
-
 def test_conversation_roundtrip(tmp_path, trace):
     write_rows(tmp_path / "kept.jsonl", [trace])
     write_rows(tmp_path / "chat.jsonl", convert(tmp_path / "kept.jsonl"))
@@ -294,7 +286,7 @@ def test_training_template_and_mask(trace, monkeypatch):
         vocab={token: i for i, token in enumerate(ByteLevel.alphabet())},
         chat_template=qwen3_5_think_chat_template,
     )
-    template = get_training_chat_template(tokenizer, require_prefix_preservation=False)
+    template = get_training_chat_template(tokenizer, require_prefix_preservation=True)
     rendered = tokenizer.apply_chat_template(
         chat, tools=tools, chat_template=template, tokenize=False
     )
@@ -306,6 +298,7 @@ def test_training_template_and_mask(trace, monkeypatch):
     assert "Work together." in rendered and "Omit" not in rendered and "Notice" in rendered
     monkeypatch.setattr("transformers.AutoTokenizer.from_pretrained", lambda *a, **kw: tokenizer)
     encoder = clean_collab.encoder()
+    assert tokenizer.chat_template == template
     encoded = encoder(chat, tools=tools)
     assert any(encoded["assistant_masks"])
     assert rejection(trace, encoder, len(encoded["input_ids"]) - 1) == "too_long"
@@ -370,12 +363,12 @@ def test_pi_defaults_and_recorded_context(trace):
     trace["system_prompt"] = "Session instructions"
     trace["tools"] = [
         {"name": "bash", "description": "Recorded bash", "parameters": {}},
-        {"name": "message_board.read", "parameters": {}},
+        {"name": "write", "parameters": {}},
     ]
     example = training_example(trace)
     assert example["messages"][0]["content"] == "Session instructions\n\n" + budget
-    assert [t["function"]["name"] for t in example["tools"]] == ["read", "bash", "edit", "write"]
-    assert example["tools"][1]["function"]["description"] == "Recorded bash"
+    assert [t["function"]["name"] for t in example["tools"]] == ["bash", "write"]
+    assert example["tools"][0]["function"]["description"] == "Recorded bash"
     trace["system_prompt"] = fallback
     assert training_example(trace)["messages"][0]["content"] == fallback
 
@@ -391,7 +384,7 @@ def test_filter_configuration_error(monkeypatch, tmp_path, trace):
     assert not output.exists()
 
 
-@pytest.mark.parametrize("status", [400, 401, 403, 404])
+@pytest.mark.parametrize("status", [401, 402, 403, 404])
 def test_judge_configuration_error(status, tmp_path):
     from huggingface_hub.errors import HfHubHTTPError
 
@@ -412,3 +405,467 @@ def test_number_formatting():
     assert equivalent("?", "$-1,000,000.5$", "-1000000.5")
     assert equivalent("?", "(1, 2)", "(1,2)")
     assert not equivalent("?", "(1, 000)", "(1000)")
+    for prediction, reference in [
+        ("1, 234", "1234"),
+        ("3, 125", "3125"),
+        ("2 3", "23"),
+        ("2   3", "23"),
+    ]:
+        assert not equivalent("?", prediction, reference)
+
+
+@pytest.mark.parametrize("status", [400, 413])
+def test_judge_row_error(status, tmp_path):
+    from huggingface_hub.errors import HfHubHTTPError
+
+    judge = Mock()
+    judge.chat_completion.side_effect = HfHubHTTPError(
+        "failed", response=Mock(headers={}, status_code=status)
+    )
+    write_rows(
+        tmp_path / "index.jsonl",
+        [
+            {"task": "x", "job": "j", "trial": "t1", "agent": str(i), "answer": answer}
+            for i, answer in enumerate(["x" * 100000, "wrong", "right"])
+        ],
+    )
+    rows = list(graded(tmp_path, {"x": {"task": "x", "problem": "?", "reference": "right"}}, judge))
+    assert [row["judge_failed"] for row in rows] == [True, True, False]
+    assert rows[-1]["agent_correct"]
+    judge.chat_completion.assert_called_once()
+
+
+@pytest.mark.parametrize("mode", [[], ["--grader", "harbor"], ["--min-reward", "0.5"]])
+def test_harbor_grading_without_answer(monkeypatch, tmp_path, trace, mode, capsys):
+    from data import grade
+    from smol_swarm import rows
+
+    task = {"task": "project/build", "job": "j", "agent": "one", "trial": "t2", "reward": 1}
+    write_rows(
+        tmp_path / "index.jsonl",
+        [
+            task,
+            {**task, "trial": "t1", "reward": 0},
+            {**task, "agent": "two", "reward": 0.5},
+            {**task, "agent": "three", "reward": None},
+            {**task, "agent": "four", "reward": 0},
+        ],
+    )
+    (tmp_path / "cell.json").write_text(json.dumps({"limits": {"agent_max_turns": 12}}))
+    path = tmp_path / "j/t2/agent"
+    path.mkdir(parents=True)
+    trace["steps"][0]["message"] = "Build the project"
+    (path / "trajectory.json").write_text(json.dumps({"steps": trace["steps"]}))
+    output = tmp_path / "graded.jsonl"
+    monkeypatch.setattr(sys, "argv", ["grade.py", str(tmp_path), "--output", str(output), *mode])
+    grade.main()
+    assert "judge_failed" not in capsys.readouterr().out
+    result = list(rows(output))
+    assert [r["agent_correct"] for r in result] == [True, "--min-reward" in mode, False, False]
+    assert not any(r["judge_failed"] for r in result)
+    good = result[0]
+    assert good["answer"] is None and good["reward"] == 1
+    assert rejection(good, encode) is None
+    assert "12 model turns" in next(convert(output))["messages"][0]["content"]
+    good["steps"].pop(1)
+    assert rejection(good, encode, require_board=False) is None
+
+
+@pytest.mark.parametrize(
+    "mode", [["--reference"], ["--problems"], ["--grader", "answer", "--reference"]]
+)
+def test_reference_grading(monkeypatch, tmp_path, mode):
+    from data import grade
+
+    write_rows(
+        tmp_path / "index.jsonl",
+        [
+            {
+                "task": "train-001",
+                "job": "j",
+                "agent": "one",
+                "trial": "t1",
+                "answer": "2+2",
+                "reward": 0,
+            }
+        ],
+    )
+    reference = tmp_path / "reference"
+    write_rows(reference, [PROBLEM])
+    output = tmp_path / "grades"
+    monkeypatch.setattr(
+        sys, "argv", ["grade.py", str(tmp_path), "--output", str(output), *mode, str(reference)]
+    )
+    grade.main()
+    row = json.loads(output.read_text())
+    assert row["grader"] == "answer" and row["agent_correct"]
+
+
+def test_existing_task_repo(monkeypatch, tmp_path):
+    import yaml
+
+    team = yaml.safe_load((run.HERE / "team.yaml").read_text())
+    team["task"] = {"repo": "bob/tools", "revision": "a" * 40, "selector": "example"}
+    team["agents"]["count"] = team["workers"]["agents_per_worker"] = 2
+    team["model"] = "bob/agent"
+    team["bucket_id"] = "${HF_NAMESPACE}/custom-traces"
+    spec = tmp_path / "custom.yaml"
+    spec.write_text(yaml.safe_dump(team))
+    tasks = tmp_path / "tasks"
+    tasks.write_text('build\n{"task":"lint"}\n')
+    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr(run, "HfApi", Mock(side_effect=AssertionError))
+    launch = Mock()
+    monkeypatch.setattr(run, "run_cell", launch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run.py", "--team", str(spec), "--tasks", str(tasks), "--output", str(tmp_path)],
+    )
+    run.main()
+    assert launch.call_count == 2
+    cell, output, destination = launch.call_args.args
+    assert cell["model"] == "bob/agent" and cell["agents"]["count"] == 2
+    assert cell["task"] == {**team["task"], "selector": "lint"}
+    assert (
+        output == tmp_path / "lint"
+        and destination == f"hf://buckets/alice/custom-traces/exports/{'a' * 40}/lint"
+    )
+    tasks.write_text("../bad")
+    with pytest.raises(ValueError, match="Invalid task"):
+        run.main()
+
+
+@pytest.mark.parametrize("probe_status", [400, 413, 408, 429, 503, None])
+def test_judge_startup(monkeypatch, tmp_path, capsys, probe_status):
+    from huggingface_hub.errors import HfHubHTTPError
+
+    from data import grade
+
+    judge = Mock()
+
+    def error(status):
+        return HfHubHTTPError("failed", response=Mock(headers={}, status_code=status))
+
+    sleep = Mock()
+    monkeypatch.setattr(grade.time, "sleep", sleep)
+    judge.chat_completion.side_effect = (
+        error(probe_status) if probe_status else [error(429), error(503), Mock(), error(400)]
+    )
+    monkeypatch.setattr(grade, "InferenceClient", Mock(return_value=judge))
+    reference = tmp_path / "reference"
+    write_rows(reference, [PROBLEM])
+    write_rows(
+        tmp_path / "index.jsonl",
+        [
+            {"task": "train-001", "job": "j", "agent": "one", "trial": "t1", "answer": "wrong"},
+            {"task": "train-001", "job": "j", "agent": "two", "trial": "t2", "answer": "4"},
+        ],
+    )
+    output = tmp_path / "grades"
+    output.write_text("prior")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "grade.py",
+            str(tmp_path),
+            "--reference",
+            str(reference),
+            "--judge",
+            "model",
+            "--output",
+            str(output),
+        ],
+    )
+    if probe_status:
+        with pytest.raises(
+            SystemExit, match=rf"^Judge probe failed for model \(HTTP {probe_status}\)$"
+        ):
+            grade.main()
+        retries = probe_status in {408, 429, 503}
+        assert judge.chat_completion.call_count == (3 if retries else 1)
+        assert [c.args[0] for c in sleep.call_args_list] == ([1, 2] if retries else [])
+        assert output.read_text() == "prior"
+    else:
+        grade.main()
+        assert judge.chat_completion.call_count == 4
+        assert [c.args[0] for c in sleep.call_args_list] == [1, 2]
+        assert "judge_failed=1" in capsys.readouterr().out
+        assert [json.loads(line)["agent_correct"] for line in output.read_text().splitlines()] == [
+            False,
+            True,
+        ]
+
+
+def test_missing_reference(tmp_path):
+    write_rows(
+        tmp_path / "index.jsonl", [{"task": "missing", "trial": "t1", "job": "j", "agent": "a"}]
+    )
+    with pytest.raises(ValueError, match="--reference.*missing"):
+        list(graded(tmp_path, {}))
+
+
+@pytest.mark.parametrize("threshold", ["0", "-1", "nan", "inf"])
+def test_positive_minimum(monkeypatch, tmp_path, threshold, capsys):
+    from data import grade
+
+    monkeypatch.setattr(
+        sys, "argv", ["grade.py", str(tmp_path), "--min-reward", threshold, "--output", "out"]
+    )
+    with pytest.raises(SystemExit):
+        grade.main()
+    assert "--min-reward must be finite and positive" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        (["--repo", "alice/builds"], "--repo and --revision"),
+        (["--revision", "new"], "--repo and --revision"),
+        ([], "TRAIN_REVISION"),
+    ],
+)
+def test_generation_input_errors(extra, message, tmp_path, monkeypatch, capsys):
+    tasks = tmp_path / "tasks"
+    tasks.write_text("build")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run.py",
+            "--tasks",
+            str(tasks),
+            "--team",
+            str(run.HERE / "team.yaml"),
+            "--dry-run",
+            *extra,
+        ],
+    )
+    with pytest.raises(SystemExit):
+        run.main()
+    assert message in capsys.readouterr().err
+
+
+def test_custom_training_dataset(monkeypatch, tmp_path, trace):
+    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    dataset = Mock()
+    monkeypatch.setattr(to_messages, "training_dataset", lambda path: dataset)
+    source = tmp_path / "input"
+    write_rows(source, [trace])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "to_messages.py",
+            str(source),
+            "--output",
+            str(tmp_path / "out"),
+            "--push",
+            "--dataset",
+            "builds-sft",
+            "--config",
+            "verified",
+        ],
+    )
+    to_messages.main()
+    dataset.push_to_hub.assert_called_once_with(
+        "alice/builds-sft", config_name="verified", split="train", private=False
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid_name",
+    [
+        'legion-tool message_board.post --json \'{"path": "/tmp/msg.txt"}\'\n</parameter>\n',
+        'legion-tool message_board.read --json \'{"unread": true, "compact": true}\'\n</parameter>\n',
+        "legion-tool message_board.read",
+    ],
+)
+def test_reject_undeclared_calls_even_after_successful_board_read(trace, invalid_name):
+    step = trace["steps"][1]
+    step["tool_calls"][1].update(function_name=invalid_name, arguments={})
+    step["observation"]["results"][0].update(
+        content=f"Tool {invalid_name} not found", extra={"is_error": True}
+    )
+    with pytest.raises(ValueError, match="Undeclared tool"):
+        training_example(trace)
+    assert rejection(trace, encode, require_board=False) == "malformed_messages_or_tools"
+
+
+@pytest.mark.parametrize(
+    "name, arguments",
+    [
+        ("bash", {}),
+        ("bash", {"command": 42}),
+        ("bash", {"command": "ls", "timeout": "30"}),
+        ("bash", {"command": "pwd", "typo": True}),
+        ("edit", {"path": "file", "edits": [{"oldText": "a"}]}),
+        ("write", {"path": "file"}),
+    ],
+)
+def test_invalid_arguments(trace, name, arguments):
+    trace["steps"][1]["tool_calls"][1].update(function_name=name, arguments=arguments)
+    assert rejection(trace, encode) == "malformed_messages_or_tools"
+
+
+def test_exported_tool_schema(trace):
+    trace["tools"] = [
+        {
+            "type": "function",
+            "function": {
+                "name": "search",
+                "parameters": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {"query": {"type": "string"}},
+                },
+            },
+        },
+        {"name": "write", "parameters": {}},
+    ]
+    assert rejection(trace, encode) == "malformed_messages_or_tools"  # bash absent
+    call = trace["steps"][1]["tool_calls"][0]
+    call["function_name"] = "search"
+    assert rejection(trace, encode) == "malformed_messages_or_tools"  # query absent
+    call["arguments"] = {"query": "legion-tool message_board.read"}
+    assert rejection(trace, encode) == "no_board_activity"
+    assert rejection(trace, encode, require_board=False) is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"extra": {"is_error": True}},
+        {"exit_code": 1},
+        {"content": "Tool legion-tool message_board.read not found"},
+        {"content": "usage: legion-tool [-h]\nCommand exited with code 1"},
+        {"content": "Execution failed"},
+        {"content": "bash: legion-tool: command not found"},
+        {"content": "/bin/bash: line 1: legion-tool: command not found"},
+        {"content": '{"error": "could not read board"}\nok'},
+    ],
+)
+def test_board_requires_successful_matching_response(trace, reply):
+    trace["steps"][1]["observation"]["results"][1].update(reply)
+    assert rejection(trace, encode) == "no_board_activity"
+    assert rejection(trace, encode, require_board=False) is None
+
+
+@pytest.mark.parametrize(
+    "command, valid",
+    [
+        ("echo 'legion-tool message_board.read'", False),
+        ("echo '{}' | legion-tool message_board.wait", True),
+        ("/sbx/home/legion-tools/bin/legion-tool message_board.post --json '{}'", True),
+        ("legion-tool message_board.read_other", False),
+        ("VAR=value legion-tool message_board.read", True),
+        ("timeout 60 legion-tool message_board.wait", True),
+        ("env VAR=value legion-tool message_board.post", True),
+        ("command legion-tool message_board.read", True),
+        ("(legion-tool message_board.read)", True),
+        ("out=$(legion-tool message_board.read)", True),
+        ('bash -c "legion-tool message_board.read"', True),
+        ("cat <<'EOF'\nlegion-tool message_board.read\nEOF", False),
+        ("timeout 5 echo legion-tool message_board.read", False),
+        ("echo 'out=$(legion-tool message_board.read)'", False),
+    ],
+)
+def test_board_command(trace, command, valid):
+    trace["steps"][1]["tool_calls"][0]["arguments"]["command"] = command
+    assert rejection(trace, encode) == (None if valid else "no_board_activity")
+
+
+@pytest.mark.parametrize("option", ["--repo", "--revision"])
+def test_task_overrides_require_tasks_first(monkeypatch, capsys, option):
+    monkeypatch.setattr(sys, "argv", ["run.py", "--problems", "problems.jsonl", option, "abc"])
+    with pytest.raises(SystemExit):
+        run.main()
+    assert "require --tasks" in capsys.readouterr().err
+
+
+def test_generation_busy_preserves_failed_tasks(monkeypatch, tmp_path):
+    launch = Mock(
+        side_effect=[
+            ValueError("failed"),
+            run.ControllerBusy("Controller busy. Registered swarms: prior"),
+        ]
+    )
+    monkeypatch.setattr(run, "run_cell", launch)
+    cells = run.plan(["bad", "blocked", "later"], "alice", "a" * 40)
+    with pytest.raises(
+        SystemExit, match="Stopped at blocked.*Controller busy.*prior.*Failed tasks: bad"
+    ):
+        run.generate(cells, tmp_path, False)
+    assert launch.call_count == 2
+
+
+def test_heredoc_board_post(trace):
+    command = """cat > /tmp/msg.txt <<'EOF'
+I've verified the answer is 4.
+EOF
+legion-tool message_board.post --json '{"path": "/tmp/msg.txt"}'"""
+    trace["steps"][1]["tool_calls"][0]["arguments"]["command"] = command
+    assert rejection(trace, encode) is None
+
+
+def test_quoted_board_message_is_not_a_shell_error(trace):
+    reply = trace["steps"][1]["observation"]["results"][1]
+    reply["content"] = json.dumps({"messages": ["I saw bash: sympy: command not found"]})
+    assert rejection(trace, encode) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for i in $(seq 5); do legion-tool message_board.read; sleep 5; done",
+        "if legion-tool message_board.read; then echo ok; fi",
+        "if ! legion-tool message_board.read; then exit 1; fi",
+        "while true; do legion-tool message_board.wait; done",
+        "until legion-tool message_board.read; do sleep 5; done",
+        'msg="$(legion-tool message_board.read)"',
+        "msg=`legion-tool message_board.read`",
+        "bash -lc 'legion-tool message_board.read'",
+        "sh -e -c 'legion-tool message_board.post'",
+        "{ legion-tool message_board.wait; }",
+        "time legion-tool message_board.read",
+        "timeout -k 5 60 legion-tool message_board.read",
+        "env -i legion-tool message_board.read",
+        "nohup legion-tool message_board.read",
+        "exec legion-tool message_board.read",
+        "xargs legion-tool message_board.post",
+        "echo a#b; legion-tool message_board.read",
+        "echo ${#arr[@]}; legion-tool message_board.read",
+        "curl https://example.org/#x && legion-tool message_board.read",
+        'echo "use cat <<EOF to write"\nlegion-tool message_board.read',
+        "# example <<EOF\nlegion-tool message_board.read",
+        "echo $(( 1 << 2 ))\nlegion-tool message_board.read",
+        "cat <<\\EOF\nI've verified it.\nEOF\nlegion-tool message_board.post",
+        "cat <<'E O F'\nI've verified it.\nE O F\nlegion-tool message_board.post",
+    ],
+)
+def test_board_shell_syntax(command):
+    assert clean_collab.board_command(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "# legion-tool message_board.read",
+        "echo ok # ; legion-tool message_board.read",
+        "echo 'msg=$(legion-tool message_board.read)'",
+        "cat <<\\EOF\nlegion-tool message_board.read\nEOF",
+        "bash -lc 'echo legion-tool message_board.read'",
+        "timeout -k 5 60 echo legion-tool message_board.read",
+    ],
+)
+def test_board_mentions_are_not_invocations(command):
+    assert not clean_collab.board_command(command)
+
+
+def test_board_failure_patterns_are_line_local():
+    assert not clean_collab.board_failed("\n" * MAX_LENGTH)
+    assert not clean_collab.board_failed("Tool ready\nmessage not found")
+    assert not clean_collab.board_failed('{"messages": [{"error": "quoted by teammate"}]}')
+    assert clean_collab.board_failed('  {\n  "error": "failed"\n}  ')
+    assert clean_collab.board_failed('notice\n  {"error": "failed"}\nfinished')

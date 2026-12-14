@@ -4,8 +4,12 @@ import json
 from functools import cache
 from pathlib import Path
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 from legion.harbor.config import PI_VERSION
 from legion.harbor.spec import Spec
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from smol_swarm import ROOT, rows
 
@@ -22,8 +26,11 @@ def defaults():
         ROOT / "data/generate/team.yaml",
         env={"HF_NAMESPACE": "offline", "BOARD_SPACE": "offline", "TRAIN_REVISION": "0" * 40},
     )
-    turns = spec.limits.agent_max_turns
-    budget = (
+    return {t["name"]: t for t in PI["tools"]}, turn_budget(spec.limits.agent_max_turns)
+
+
+def turn_budget(turns):
+    return (
         (
             f"You have a hard budget of {turns} model turns. "
             "Complete the task and provide your final answer within that budget."
@@ -31,7 +38,6 @@ def defaults():
         if turns
         else ""
     )
-    return {t["name"]: t for t in PI["tools"]}, budget
 
 
 def context(path, trajectory):
@@ -60,24 +66,38 @@ def context(path, trajectory):
     return {"tools": tools}
 
 
-def training_example(row, *, chat=None, settings=None):
+def declared_tools(recorded, defaults):
+    """Use the exported functions when available, otherwise Pi's native tools."""
+    if not recorded:
+        return defaults
+    tools = {}
+    for tool in recorded:
+        if not isinstance(tool, dict) or tool.get("type", "function") != "function":
+            raise ValueError("Invalid tool declaration")
+        function = tool.get("function", tool)
+        name = function["name"]
+        if not isinstance(name, str) or not name or name in tools or any(c.isspace() for c in name):
+            raise ValueError("Invalid tool declaration")
+        parameters = function.get("parameters") or defaults.get(name, {}).get("parameters", {})
+        tools[name] = {"name": name, "parameters": parameters}
+        if "description" in function:
+            tools[name]["description"] = function["description"]
+    return tools
+
+
+def training_example(row, *, settings=None):
     """Build exactly the two columns consumed by TRL and the length filter."""
-    if chat is None:
-        chat = messages(row["steps"])
+    definitions, budget = settings or defaults()
+    tools = declared_tools(row.get("tools"), definitions)
+    chat = messages(row["steps"], tools=tools)
     if not chat or chat[0]["role"] != "system":
         chat.insert(
             0, {"role": "system", "content": text(row.get("system_prompt") or PI["system_prompt"])}
         )
-    definitions, budget = settings or defaults()
+    if "agent_max_turns" in row:
+        budget = turn_budget(row["agent_max_turns"])
     if budget and budget not in chat[0]["content"]:
         chat[0]["content"] += "\n\n" + budget
-    tools = definitions.copy()
-    for tool in row.get("tools") or []:
-        function = tool.get("function", tool)
-        if function.get("name") in tools and "parameters" in function:
-            tools[function["name"]] = {
-                k: function[k] for k in ("name", "description", "parameters") if k in function
-            }
     return {
         "messages": chat,
         "tools": [{"type": "function", "function": t} for t in tools.values()],
@@ -94,7 +114,24 @@ def text(value):
     raise ValueError("Only text trajectories are supported")
 
 
-def messages(steps):
+def argument_validator(schema):
+    # A recorded schema may reference its own definitions, never fetch external ones.
+    if not isinstance(schema, dict):
+        raise TypeError("Invalid tool parameters")
+    if "properties" in schema:
+        schema = {"additionalProperties": False, **schema}
+    try:
+        Draft202012Validator.check_schema(schema)
+    except SchemaError as error:
+        raise ValueError("Invalid tool parameters") from error
+    return Draft202012Validator(schema, registry=Registry())
+
+
+def messages(steps, *, tools=None):
+    if tools is None:
+        tools = defaults()[0]
+    validators = {}
+
     result = []
     seen = set()
     for step in steps:
@@ -122,8 +159,22 @@ def messages(steps):
         for call in calls:
             key = call["tool_call_id"]
             name = call["function_name"]
-            if not key or key in seen or not name or not isinstance(call["arguments"], dict):
+            if (
+                not isinstance(key, str)
+                or not key
+                or key in seen
+                or not isinstance(call["arguments"], dict)
+            ):
                 raise ValueError("Invalid tool call")
+            if not isinstance(name, str) or name not in tools:
+                raise ValueError(f"Undeclared tool {name!r}")
+            if name not in validators:
+                validators[name] = argument_validator(tools[name]["parameters"])
+            try:
+                if not validators[name].is_valid(call["arguments"]):
+                    raise ValueError(f"Invalid arguments for {name}")
+            except Unresolvable as error:
+                raise ValueError("Unresolved tool schema") from error
             seen.add(key)
             message["tool_calls"].append(
                 {

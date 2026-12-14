@@ -1,9 +1,10 @@
-"""Grade the last Trial per agent in each Legion export against supplied references."""
+"""Grade the last Trial per agent in each Legion export using Harbor rewards or reference answers."""
 
 import argparse
 import ast
 import json
 import logging
+import math
 import operator
 import os
 import re
@@ -17,11 +18,13 @@ import httpx2
 import sympy
 from huggingface_hub import InferenceClient
 from legion.export import trial_order
+from legion.harbor.spec import SpecLimits
 
 from smol_swarm import rows
 from smol_swarm.messages import context
 
 logger = logging.getLogger(__name__)
+MAX_JUDGE_ANSWER = 8192
 OPERATORS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -40,11 +43,10 @@ def normalize(answer):
         else:
             break
         value = value.strip().rstrip(".,;:").strip()
-    value = "".join(value.split())
     # A comma inside a tuple may separate two coordinates.
     if re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", value):
         value = value.replace(",", "")
-    return value
+    return re.sub(r"((?<=\d)\s+(?=\d))|\s+", r"\1", value)
 
 
 def number(value):
@@ -105,6 +107,8 @@ def equivalent(problem, answer, reference, judge=None):
         pass
     if judge is None:
         return False
+    if len(str(answer)) > MAX_JUDGE_ANSWER:
+        return None  # Never let a truncated answer earn a positive verdict.
     messages = [
         {
             "role": "system",
@@ -115,36 +119,55 @@ def equivalent(problem, answer, reference, judge=None):
             "content": json.dumps({"problem": problem, "answer": answer, "reference": reference}),
         },
     ]
+    try:
+        response = judge_completion(judge, messages)
+        content = response.choices[0].message.content or ""
+        verdict = content.strip(string.whitespace + string.punctuation).upper()
+        return {"YES": True, "NO": False}.get(verdict)
+    except (OSError, httpx2.HTTPError) as error:
+        if status_code(error) in (401, 402, 403, 404):
+            raise
+    except (ValueError, AttributeError, IndexError, KeyError, TypeError):
+        return None
+    return None
+
+
+def status_code(error):
+    return getattr(getattr(error, "response", None), "status_code", None)
+
+
+def judge_completion(judge, messages):
+    """Apply the same bounded backoff to the startup probe and individual rows."""
     for attempt in range(3):
         try:
-            response = judge.chat_completion(messages=messages, temperature=0, max_tokens=2048)
-            content = response.choices[0].message.content or ""
-            verdict = content.strip(string.whitespace + string.punctuation).upper()
-            return {"YES": True, "NO": False}.get(verdict)
+            return judge.chat_completion(messages=messages, temperature=0, max_tokens=2048)
         except (OSError, httpx2.HTTPError) as error:
-            status = getattr(getattr(error, "response", None), "status_code", None)
-            if status is not None and status not in (408, 429) and status < 500:
+            status = status_code(error)
+            if attempt == 2 or (status is not None and status not in (408, 429) and status < 500):
                 raise
-            if attempt == 2:
-                break
             time.sleep(2**attempt)
-        except (ValueError, AttributeError, IndexError, KeyError, TypeError):
-            break
-    return None
 
 
 def write_grades(output, records):
     """Commit a complete stream atomically, preserving prior grades on interruption."""
+    failures = 0
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         staged = Path(directory) / output.name
         with staged.open("w") as stream:
             for row in records:
+                failures += bool(row.get("judge_failed"))
                 print(json.dumps(row, ensure_ascii=False), file=stream)
         os.replace(staged, output)
+    return failures
 
 
-def graded(root, problems, judge=None):
+def verifier_reward(row):
+    reward = row.get("reward")
+    return reward if type(reward) in (int, float) and math.isfinite(reward) else None
+
+
+def graded(root, problems=None, judge=None, *, min_reward=1.0):
     """Use the selector's choice for team correctness, falling back to strict majority."""
     indices = sorted(
         p
@@ -154,6 +177,13 @@ def graded(root, problems, judge=None):
     if not indices:
         raise FileNotFoundError(f"No Legion index under {root}")
     for index in indices:
+        marker = index.parent / "cell.json"
+        limits = {}
+        if marker.is_file():
+            cell = json.loads(marker.read_text())
+            limits["agent_max_turns"] = SpecLimits.model_validate(
+                cell.get("limits", {})
+            ).agent_max_turns
         groups = defaultdict(dict)
         for row in rows(index):
             if row.get("selected") is False or not row.get("trial"):
@@ -164,11 +194,22 @@ def graded(root, problems, judge=None):
                 agents[row["agent"]] = row
         for job, agents in groups.items():
             first = next(iter(agents.values()))
-            problem = problems[first["task"].split("/")[-1]]
-            scores = {
-                agent: equivalent(problem["problem"], r.get("answer"), problem["reference"], judge)
-                for agent, r in agents.items()
-            }
+            task = first["task"].split("/")[-1]
+            if problems is None:
+                scores = {
+                    agent: (reward := verifier_reward(r)) is not None and reward >= min_reward
+                    for agent, r in agents.items()
+                }
+            else:
+                if task not in problems:
+                    raise ValueError(f"Missing --reference entry for task {task!r} in {index}")
+                problem = problems[task]
+                scores = {
+                    agent: equivalent(
+                        problem["problem"], r.get("answer"), problem["reference"], judge
+                    )
+                    for agent, r in agents.items()
+                }
             selected = (first.get("selection") or {}).get("agent")
             team = (
                 scores.get(selected)
@@ -194,8 +235,11 @@ def graded(root, problems, judge=None):
                 if scores[agent] is None:
                     logger.warning("Judge failed for %s/%s", job, agent)
                 yield {
-                    "task": problem["task"],
-                    "problem": problem["problem"],
+                    "task": task,
+                    "grader": "harbor" if problems is None else "answer",
+                    "reward": verifier_reward(row),
+                    **({"problem": problem["problem"]} if problems is not None else {}),
+                    **limits,
                     "job": job,
                     "agent": agent,
                     "trial": row["trial"],
@@ -215,13 +259,45 @@ def graded(root, problems, judge=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exports", type=Path)
-    parser.add_argument("--problems", required=True, type=Path)
+    parser.add_argument(
+        "--grader",
+        choices=("harbor", "answer"),
+        help="Defaults to harbor, or answer with --reference",
+    )
+    parser.add_argument(
+        "--reference", "--problems", type=Path, help="JSONL with task, problem and reference"
+    )
+    parser.add_argument(
+        "--min-reward", type=float, help="Minimum passing Harbor reward (default 1)"
+    )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--judge", help="Optional chat model on HF Inference Providers")
     args = parser.parse_args()
-    problems = {r["task"]: r for r in rows(args.problems)}
-    judge = InferenceClient(model=args.judge, timeout=120) if args.judge else None
-    write_grades(args.output, graded(args.exports, problems, judge))
+    grader = args.grader or ("answer" if args.reference else "harbor")
+    problems = None
+    if grader == "answer":
+        if not args.reference or args.min_reward is not None:
+            parser.error("Answer grading requires --reference and does not use --min-reward")
+        problems = {r["task"]: r for r in rows(args.reference)}
+    elif args.reference or args.judge:
+        parser.error("--reference and --judge require answer grading")
+    minimum = 1.0 if args.min_reward is None else args.min_reward
+    if not math.isfinite(minimum) or minimum <= 0:
+        parser.error("--min-reward must be finite and positive")
+    judge = None
+    if args.judge:
+        judge = InferenceClient(model=args.judge, timeout=120)
+        # The router can return 400 for an unsupported model as well as for a bad row.
+        # Check the model with a fixed input before accepting any row-specific failures.
+        try:
+            judge_completion(judge, [{"role": "user", "content": "Reply with YES."}])
+        except (OSError, httpx2.HTTPError, ValueError) as error:
+            status = status_code(error)
+            reason = f"HTTP {status}" if status else type(error).__name__
+            raise SystemExit(f"Judge probe failed for {args.judge} ({reason})") from None
+    failures = write_grades(args.output, graded(args.exports, problems, judge, min_reward=minimum))
+    if args.judge:
+        print(f"judge_failed={failures}")
 
 
 if __name__ == "__main__":
