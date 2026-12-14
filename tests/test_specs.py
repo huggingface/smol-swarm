@@ -1,6 +1,7 @@
 """Exercise upstream public launch models and the actual distributed launcher."""
 
 import subprocess
+import sys
 from dataclasses import fields
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -17,7 +18,8 @@ from transformers.integrations import TrackioCallback
 from transformers.models.qwen3_5 import modeling_qwen3_5
 from trl import SFTConfig
 
-from data.generate.run import plan
+from data.generate import run
+from scripts import run_eval_suite
 from scripts.sft import RECIPE, load_config
 from smol_swarm import BENCHMARKS, ROOT
 
@@ -32,7 +34,7 @@ EVAL = ROOT / "evaluation/specs"
 def test_legion(path, tmp_path):
     if path.name == "sweep.yaml":
         config = SweepConfig.model_validate(load_spec_yaml(path.read_text()))
-        [(cell, timeout)] = plan(["example"], "alice", "d" * 40)
+        [(cell, timeout)] = run.plan(["example"], "alice", "d" * 40)
         assert timeout == config.run_timeout == 10800
         spec = Spec.model_validate(cell)
         assert spec.task.selector == "example"
@@ -68,6 +70,14 @@ def test_legion(path, tmp_path):
     assert actual.inference.api_key_env == "HF_INFERENCE_TOKEN"
     assert actual.types["agent"].harbor.config["environment"]["backend"] == "hf-sandbox"
     assert actual.types["agent"].replicas == 4
+
+
+@pytest.mark.parametrize("runner", [run, run_eval_suite])
+def test_dry_run_keeps_model_ref_offline(runner, monkeypatch, model_info, capsys):
+    monkeypatch.setattr(sys, "argv", [runner.__file__, "--dry-run"])
+    runner.main()
+    model_info.assert_not_called()
+    assert f"{BENCHMARKS['model']}@main" in capsys.readouterr().out
 
 
 def test_accelerate_and_sft(monkeypatch, tmp_path):
@@ -273,7 +283,6 @@ def test_training_kernels(monkeypatch, capsys):
 @pytest.mark.parametrize("publish", [True, False])
 @pytest.mark.parametrize("main_rank,cuda", [(True, True), (False, True), (True, False)])
 def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, tmp_path):
-    import sys
     from contextlib import nullcontext
 
     from scripts import sft
@@ -431,7 +440,7 @@ def test_json_conversation_columns():
 
 
 def test_example_train_and_eval_prompts_match():
-    [(cell, _)] = plan(["example"], "alice", "d" * 40)
+    [(cell, _)] = run.plan(["example"], "alice", "d" * 40)
     train = Spec.model_validate(cell).loop
     for name in ("aops-math", "smallmath"):
         evaluation = Spec.load(EVAL / f"{name}.yaml", env=ENV).loop

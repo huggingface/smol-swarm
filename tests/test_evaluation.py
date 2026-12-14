@@ -1,6 +1,7 @@
 """Test real Legion summaries and token matching without submitting any jobs."""
 
 import json
+import sys
 import time
 from argparse import Namespace
 from pathlib import Path
@@ -104,10 +105,11 @@ def test_serial_budget(team, tmp_path, tokens, expected):
         suite.make_arm(team, "serial", tmp_path)
 
 
-def test_stage_order_and_resume(tmp_path, monkeypatch, caplog):
+def test_stage_order_and_resume(tmp_path, monkeypatch, caplog, capsys, model_info):
     calls = []
 
     def fake_run(cell, output, timeout):
+        assert cell["inference"]["revision"] == "c" * 40
         name = cell["task"]["selector"]
         calls.append((cell["mode"], cell["loop"]["while"]["agent_output_tokens"]))
         write_export(output, cell, 1500 if cell["mode"] == "serial" else 3000 + int(name[-1]))
@@ -126,6 +128,10 @@ def test_stage_order_and_resume(tmp_path, monkeypatch, caplog):
         resume=True,
     )
     suite.evaluate(args, "smallmath", "alice")
+    model_info.assert_called_once_with(smol_swarm.BENCHMARKS["model"], revision="main")
+    assert f"@{'c' * 40}" in capsys.readouterr().out
+    saved = tmp_path / "smallmath/base/smallmath-0001/team/cell.json"
+    assert json.loads(saved.read_text())["inference"]["revision"] == "c" * 40
     suite.evaluate(args, "smallmath", "alice")
     assert calls == [("team", 49152)] * 2 + [("parallel", 49152)] * 2 + [
         ("serial", 953),
@@ -138,9 +144,22 @@ def test_stage_order_and_resume(tmp_path, monkeypatch, caplog):
     budget = tmp_path / "smallmath/base/smallmath-0001/serial/budget.json"
     assert json.loads(budget.read_text())["serial_to_team_ratio"] == pytest.approx(1500 / 3001)
     assert "serial used 50.0%" in caplog.text
-    args.revision = "changed"
+    model_info.return_value.sha = "d" * 40
     with pytest.raises(ValueError, match="Configuration changed"):
         suite.evaluate(args, "smallmath", "alice")
+
+
+def test_suite_pins_one_commit_across_benchmarks(tmp_path, monkeypatch, model_info):
+    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr(sys, "argv", ["run_eval_suite.py", "--output", str(tmp_path)])
+    monkeypatch.setattr(suite, "selectors", lambda bench: ["sample"])
+    monkeypatch.setattr(jobs, "launch", lambda cell, work, timeout: write_export(work, cell, 3000))
+    monkeypatch.setattr(jobs, "subprocess", SimpleNamespace(run=Mock()))
+    suite.main()
+    model_info.assert_called_once_with(smol_swarm.BENCHMARKS["model"], revision="main")
+    for name in smol_swarm.BENCHMARKS["benchmarks"]:
+        cell = tmp_path / name / "base/sample/serial/cell.json"
+        assert json.loads(cell.read_text())["inference"]["revision"] == "c" * 40
 
 
 def test_wait_and_selection():
@@ -356,7 +375,7 @@ def test_board_ownership(hub):
         ("team", "no_usage", "Team@4"),
     ],
 )
-def test_scored_failures_are_final(tmp_path, monkeypatch, mode, outcome, arm):
+def test_scored_failures_are_final(tmp_path, monkeypatch, mode, outcome, arm, model_info):
     calls = []
 
     def launch(cell, output, timeout):
@@ -528,8 +547,6 @@ def test_common_coverage_and_unmatched(tmp_path):
 @pytest.mark.parametrize("selector", [True, False])
 @pytest.mark.parametrize("vote", [True, False])
 def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector, vote):
-    import sys
-
     import yaml
 
     from scripts import plot_results

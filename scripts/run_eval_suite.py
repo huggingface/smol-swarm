@@ -11,7 +11,14 @@ from legion.sweep import _match_cell_tokens, _team_token_budgets
 
 from smol_swarm import MANIFEST, namespace
 from smol_swarm.benchmarks import check_task, manifest, selectors
-from smol_swarm.jobs import agent_count, resolve_paths, run_cell, validate, validate_eval_team
+from smol_swarm.jobs import (
+    agent_count,
+    pin_model_revision,
+    resolve_paths,
+    run_cell,
+    validate,
+    validate_eval_team,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +66,7 @@ def make_arm(team, mode, evidence=None, *, benchmark=None):
     return cell
 
 
-def evaluate(args, name, owner):
+def evaluate(args, name, owner, *, revisions=None):
     path = getattr(args, "benchmarks", MANIFEST)
     config = manifest(path)
     env = {"HF_NAMESPACE": owner, "BOARD_SPACE": "smol-preview"}
@@ -87,6 +94,8 @@ def evaluate(args, name, owner):
         raise ValueError("Export must use HF_NAMESPACE")
     base["namespace"] = owner
     base["bucket_id"] = "/".join(destination.removeprefix("hf://buckets/").split("/")[:2])
+    if not args.dry_run:
+        pin_model_revision(base, revisions if revisions is not None else {})
     print(f"{name} | {base['model']}@{base['inference']['revision']} | {destination}")
     budgets = {}
     for mode in ("team", "parallel", "serial"):
@@ -147,8 +156,9 @@ def main():
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     owner = namespace(args.dry_run)
+    revisions = {}
     for name in [args.benchmark] if args.benchmark else benchmarks:
-        evaluate(args, name, owner)
+        evaluate(args, name, owner, revisions=revisions)
 
 
 if __name__ == "__main__":
