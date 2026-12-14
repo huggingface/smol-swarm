@@ -119,24 +119,33 @@ def equivalent(problem, answer, reference, judge=None):
             "content": json.dumps({"problem": problem, "answer": answer, "reference": reference}),
         },
     ]
+    try:
+        response = judge_completion(judge, messages)
+        content = response.choices[0].message.content or ""
+        verdict = content.strip(string.whitespace + string.punctuation).upper()
+        return {"YES": True, "NO": False}.get(verdict)
+    except (OSError, httpx2.HTTPError) as error:
+        if status_code(error) in (401, 402, 403, 404):
+            raise
+    except (ValueError, AttributeError, IndexError, KeyError, TypeError):
+        return None
+    return None
+
+
+def status_code(error):
+    return getattr(getattr(error, "response", None), "status_code", None)
+
+
+def judge_completion(judge, messages):
+    """Apply the same bounded backoff to the startup probe and individual rows."""
     for attempt in range(3):
         try:
-            response = judge.chat_completion(messages=messages, temperature=0, max_tokens=2048)
-            content = response.choices[0].message.content or ""
-            verdict = content.strip(string.whitespace + string.punctuation).upper()
-            return {"YES": True, "NO": False}.get(verdict)
+            return judge.chat_completion(messages=messages, temperature=0, max_tokens=2048)
         except (OSError, httpx2.HTTPError) as error:
-            status = getattr(getattr(error, "response", None), "status_code", None)
-            if status in (401, 402, 403, 404):
+            status = status_code(error)
+            if attempt == 2 or (status is not None and status not in (408, 429) and status < 500):
                 raise
-            if status is not None and status not in (408, 429) and status < 500:
-                break
-            if attempt == 2:
-                break
             time.sleep(2**attempt)
-        except (ValueError, AttributeError, IndexError, KeyError, TypeError):
-            break
-    return None
 
 
 def write_grades(output, records):
@@ -280,13 +289,15 @@ def main():
         judge = InferenceClient(model=args.judge, timeout=120)
         # The router can return 400 for an unsupported model as well as for a bad row.
         # Check the model with a fixed input before accepting any row-specific failures.
-        judge.chat_completion(
-            messages=[{"role": "user", "content": "Reply with YES."}],
-            temperature=0,
-            max_tokens=2048,
-        )
+        try:
+            judge_completion(judge, [{"role": "user", "content": "Reply with YES."}])
+        except (OSError, httpx2.HTTPError, ValueError) as error:
+            status = status_code(error)
+            reason = f"HTTP {status}" if status else type(error).__name__
+            raise SystemExit(f"Judge probe failed for {args.judge} ({reason})") from None
     failures = write_grades(args.output, graded(args.exports, problems, judge, min_reward=minimum))
-    print(f"judge_failed={failures}")
+    if args.judge:
+        print(f"judge_failed={failures}")
 
 
 if __name__ == "__main__":

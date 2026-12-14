@@ -436,7 +436,7 @@ def test_judge_row_error(status, tmp_path):
 
 
 @pytest.mark.parametrize("mode", [[], ["--grader", "harbor"], ["--min-reward", "0.5"]])
-def test_harbor_grading_without_answer(monkeypatch, tmp_path, trace, mode):
+def test_harbor_grading_without_answer(monkeypatch, tmp_path, trace, mode, capsys):
     from data import grade
     from smol_swarm import rows
 
@@ -459,6 +459,7 @@ def test_harbor_grading_without_answer(monkeypatch, tmp_path, trace, mode):
     output = tmp_path / "graded.jsonl"
     monkeypatch.setattr(sys, "argv", ["grade.py", str(tmp_path), "--output", str(output), *mode])
     grade.main()
+    assert "judge_failed" not in capsys.readouterr().out
     result = list(rows(output))
     assert [r["agent_correct"] for r in result] == [True, "--min-reward" in mode, False, False]
     assert not any(r["judge_failed"] for r in result)
@@ -535,7 +536,7 @@ def test_existing_task_repo(monkeypatch, tmp_path):
         run.main()
 
 
-@pytest.mark.parametrize("probe_status", [400, 413, 429, None])
+@pytest.mark.parametrize("probe_status", [400, 413, 408, 429, 503, None])
 def test_judge_startup(monkeypatch, tmp_path, capsys, probe_status):
     from huggingface_hub.errors import HfHubHTTPError
 
@@ -546,8 +547,10 @@ def test_judge_startup(monkeypatch, tmp_path, capsys, probe_status):
     def error(status):
         return HfHubHTTPError("failed", response=Mock(headers={}, status_code=status))
 
+    sleep = Mock()
+    monkeypatch.setattr(grade.time, "sleep", sleep)
     judge.chat_completion.side_effect = (
-        error(probe_status) if probe_status else [Mock(), error(400)]
+        error(probe_status) if probe_status else [error(429), error(503), Mock(), error(400)]
     )
     monkeypatch.setattr(grade, "InferenceClient", Mock(return_value=judge))
     reference = tmp_path / "reference"
@@ -576,13 +579,18 @@ def test_judge_startup(monkeypatch, tmp_path, capsys, probe_status):
         ],
     )
     if probe_status:
-        with pytest.raises(HfHubHTTPError):
+        with pytest.raises(
+            SystemExit, match=rf"^Judge probe failed for model \(HTTP {probe_status}\)$"
+        ):
             grade.main()
-        judge.chat_completion.assert_called_once()
+        retries = probe_status in {408, 429, 503}
+        assert judge.chat_completion.call_count == (3 if retries else 1)
+        assert [c.args[0] for c in sleep.call_args_list] == ([1, 2] if retries else [])
         assert output.read_text() == "prior"
     else:
         grade.main()
-        assert judge.chat_completion.call_count == 2
+        assert judge.chat_completion.call_count == 4
+        assert [c.args[0] for c in sleep.call_args_list] == [1, 2]
         assert "judge_failed=1" in capsys.readouterr().out
         assert [json.loads(line)["agent_correct"] for line in output.read_text().splitlines()] == [
             False,
@@ -752,3 +760,11 @@ def test_board_requires_successful_matching_response(trace, reply):
 def test_board_command(trace, command, valid):
     trace["steps"][1]["tool_calls"][0]["arguments"]["command"] = command
     assert rejection(trace, encode) == (None if valid else "no_board_activity")
+
+
+@pytest.mark.parametrize("option", ["--repo", "--revision"])
+def test_task_overrides_require_tasks_first(monkeypatch, capsys, option):
+    monkeypatch.setattr(sys, "argv", ["run.py", "--problems", "problems.jsonl", option, "abc"])
+    with pytest.raises(SystemExit):
+        run.main()
+    assert "require --tasks" in capsys.readouterr().err
