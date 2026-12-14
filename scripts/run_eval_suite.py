@@ -11,7 +11,7 @@ from legion.sweep import _match_cell_tokens, _team_token_budgets
 
 from smol_swarm import MANIFEST, namespace
 from smol_swarm.benchmarks import check_task, manifest, selectors
-from smol_swarm.jobs import resolve_paths, run_cell, validate
+from smol_swarm.jobs import agent_count, resolve_paths, run_cell, validate
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,9 @@ def make_arm(team, mode, evidence=None, *, benchmark=None):
     if mode not in {"serial", "parallel"}:
         raise ValueError(mode)
     cell["mode"] = mode
+    if cell.get("agents", {}).get("roles"):
+        # Independent controls use the shared model and loop without team roles.
+        cell["agents"] = {"count": agent_count(team)}
     for key in ("resources", "tools", "team_file"):
         cell.pop(key, None)
     benchmark = benchmark or {}
@@ -69,7 +72,9 @@ def evaluate(args, name, owner):
         "revision", base["inference"].get("revision")
     )
     base["task"].update(repo=bench["repo"], revision=bench["revision"])
-    count = base["agents"]["count"]
+    count = agent_count(base)
+    if not base.get("loop"):
+        raise ValueError(f"{name} needs a shared loop for parallel and serial controls")
     if args.dry_run and not bench.get("tasks"):
         tasks = [base["task"]["selector"]]
     else:
@@ -109,6 +114,7 @@ def evaluate(args, name, owner):
                 output,
                 f"{destination}/{task}/{mode}",
                 resume=args.resume,
+                vote_enabled=bench.get("vote", True),
                 team_budget=budgets[task] if mode == "serial" else None,
             )
             if mode == "team":
@@ -129,7 +135,10 @@ def main():
         "--dry-run", action="store_true", help="Validate one offline example per arm"
     )
     args = parser.parse_args()
-    benchmarks = manifest(args.benchmarks)["benchmarks"]
+    try:
+        benchmarks = manifest(args.benchmarks)["benchmarks"]
+    except (TypeError, ValueError) as error:
+        parser.error(str(error))
     if args.benchmark and args.benchmark not in benchmarks:
         parser.error(f"Choose --benchmark from {', '.join(benchmarks)}")
     if (args.label == "sft" and not args.model) or bool(args.model) != bool(args.revision):

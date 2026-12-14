@@ -34,8 +34,9 @@ def methods(names):
         f"Vote@{k}": (f"Vote@{k}", "#2A7B6F", "^"),
         f"Pass@{k}": (f"Pass@{k}", "#5B6B70", "v"),
     }
-    if f"Select@{k}" not in names:
-        del labels[f"Select@{k}"]
+    for optional in (f"Select@{k}", f"Vote@{k}"):
+        if optional not in names:
+            del labels[optional]
     if set(names) - labels.keys():
         raise ValueError("Inconsistent team sizes")
     return labels
@@ -48,7 +49,7 @@ METRICS = {
 }
 
 
-def load(source):
+def load(source, *, vote_enabled=None):
     """Read Legion per-task summaries, a bucket prefix, or a previously saved CSV."""
     if str(source).startswith("hf://buckets/"):
         with tempfile.TemporaryDirectory() as cache:
@@ -66,10 +67,11 @@ def load(source):
                 ],
                 check=True,
             )
-            return load(cache)
+            return load(cache, vote_enabled=vote_enabled)
     path = Path(source)
     if path.suffix == ".csv":
-        return pd.read_csv(path, dtype={"task": str}, keep_default_na=False, na_values=[""])
+        frame = pd.read_csv(path, dtype={"task": str}, keep_default_na=False, na_values=[""])
+        return frame[~frame.method.str.startswith("Vote@")] if vote_enabled is False else frame
     records = []
     rates = set()
     for file in sorted(path.rglob("summary.json")):
@@ -79,8 +81,11 @@ def load(source):
         if "per_task" not in doc:
             continue
         rates.add(json.dumps(doc["rates"], sort_keys=True))
+        vote = doc.get("vote_enabled", True) if vote_enabled is None else vote_enabled
         for row in doc["per_task"]:
             arms = row["arms"]
+            if not vote:
+                arms = {name: arm for name, arm in arms.items() if not name.startswith("Vote@")}
             # Unannotated Legion exports leave a timeout's metrics null even when
             # the verifier recorded rewards. Apply the same checks as the runner.
             index = file.with_name("index.jsonl")
@@ -100,7 +105,7 @@ def load(source):
                     "mode": first["mode"],
                     "agents": {"count": first["planned_agents"]},
                 }
-                arms = checked_arms(cell, file.parent)
+                arms = checked_arms(cell, file.parent, vote_enabled=vote)
             team = next((v for n, v in arms.items() if n.startswith("Team@")), {})
             if team.get("outcome") == "timeout" and team.get("output_tokens") is None:
                 arms["serial"] = {"outcome": "unmatched", "accuracy": 0.0}
@@ -177,8 +182,7 @@ def aggregate(frame, other=None):
             ):
                 raise ValueError(f"Invalid or missing {metric} measurements for {key}")
             if not len(values):
-                result[key][metric] = (np.nan, np.nan, np.nan)
-                continue
+                raise ValueError(f"No common tasks with {metric} measurements across all arms")
             rng = np.random.default_rng(42)
             samples = rng.integers(len(values), size=(2000, len(values)))
             mean = values.mean()
@@ -286,6 +290,9 @@ def render(frame, other, output, title):
     ):
         raise ValueError("Base and SFT must cover identical tasks at identical replay rates")
     stats = aggregate(frame, other)
+    covered = coverage(frame, other)
+    tokens = covered.loc[covered.tokens_included, "task"].nunique()
+    minutes = covered.loc[covered.minutes_included, "task"].nunique()
     with plt.rc_context(
         {
             "axes.spines.top": False,
@@ -313,19 +320,20 @@ def render(frame, other, output, title):
             fig.text(
                 0.07,
                 0.79,
-                "Missing grades and unmatched serial runs score zero. Costs and latencies use common tasks.",
+                "Missing grades and unmatched serial runs score zero.",
                 size=9,
             )
         fig.text(
             0.07,
             0.85,
-            f"{title}   ·   {frame.task.nunique()} tasks   ·   95% task bootstrap intervals",
+            f"{title}   ·   Tasks for accuracy {frame.task.nunique()} / tokens {tokens} / latency {minutes}"
+            "   ·   95% bootstrap intervals",
             color="#3A4848",
         )
         output.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(output, dpi=200, bbox_inches="tight")
         plt.close(fig)
-    coverage(frame, other).to_csv(output.with_suffix(".csv"), index=False)
+    covered.to_csv(output.with_suffix(".csv"), index=False)
     if other is not None:
         coverage(other, frame).to_csv(output.with_suffix(".sft.csv"), index=False)
 
@@ -341,15 +349,22 @@ def main():
     parser.add_argument("--title", help="Benchmark and checkpoint labels")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    vote_enabled = None
     if args.benchmark:
         bench = manifest(args.benchmarks)["benchmarks"].get(args.benchmark)
         if not bench:
             parser.error("Unknown benchmark")
+        vote_enabled = bench.get("vote", True)
         args.source = args.source or Path("exports") / args.benchmark / "base"
         args.title = args.title or bench.get("title", args.benchmark)
     if not args.source or not args.title:
         parser.error("Supply a source and --title, or use --benchmark")
-    render(load(args.source), load(args.sft) if args.sft else None, args.output, args.title)
+    render(
+        load(args.source, vote_enabled=vote_enabled),
+        load(args.sft, vote_enabled=vote_enabled) if args.sft else None,
+        args.output,
+        args.title,
+    )
 
 
 if __name__ == "__main__":

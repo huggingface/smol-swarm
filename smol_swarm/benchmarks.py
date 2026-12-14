@@ -8,8 +8,14 @@ from smol_swarm import MANIFEST, rows
 
 def manifest(path=MANIFEST):
     data = yaml.safe_load(path.read_text())
-    for name in data["benchmarks"]:
+    if ("model" in data or "revision" in data) and not all(
+        isinstance(data.get(key), str) and data[key].strip() for key in ("model", "revision")
+    ):
+        raise ValueError("Set both model and revision in the benchmark manifest, or omit both")
+    for name, benchmark in data["benchmarks"].items():
         check_task(name)
+        if not isinstance(benchmark.get("vote", True), bool):
+            raise TypeError(f"{name}: vote must be true or false")
     return data
 
 

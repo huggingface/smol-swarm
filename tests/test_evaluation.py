@@ -303,7 +303,7 @@ def test_resume_failed_sync(team, tmp_path, monkeypatch, marked):
 
     def sync(command, check):
         assert not (output / "cell.json").exists()
-        assert not (Path(command[-2]) / "cell.json").exists()
+        assert json.loads((Path(command[-2]) / "cell.json").read_text()) == team
         if shell.call_count == 1:
             raise OSError("interrupted")
 
@@ -409,17 +409,25 @@ def test_scored_failures_are_final(tmp_path, monkeypatch, mode, outcome, arm):
 
 
 def test_generation_keeps_healthy_teammates(team, tmp_path, monkeypatch):
+    import shutil
+
+    from data.grade import graded
+
+    team["limits"]["agent_max_turns"] = 17
+    restored = tmp_path / "restored"
+
     def launch(cell, output, timeout):
         write_export(output, cell, 4100, "timeout")
 
     monkeypatch.setattr(jobs, "launch", launch)
-    sync = Mock()
+    sync = Mock(side_effect=lambda cmd, check: shutil.copytree(cmd[-2], restored))
     monkeypatch.setattr(jobs, "subprocess", SimpleNamespace(run=sync))
     monkeypatch.setattr(jobs, "checked_arms", Mock(side_effect=AssertionError))
     output = tmp_path / "generation"
     jobs.run_cell(team, output, "destination", evaluation=False)
     assert (output / "cell.json").is_file()
     assert len(jobs.trials(team, output)) == 4
+    assert {row["agent_max_turns"] for row in graded(restored)} == {17}
     sync.assert_called_once()
 
 
@@ -459,7 +467,7 @@ def test_timeout_grade_and_cost(team, tmp_path, mode, reward):
     if mode == "parallel":
         assert arms["S1"]["accuracy"] == mean
         assert arms["Pass@4"]["accuracy"] == 1
-        assert arms["Vote@4"]["accuracy"] == (1 if reward else 0.5)
+        assert arms["Vote@4"]["accuracy"] == 1
         assert arms["Select@4"]["accuracy"] == (reward or 0)
     elif mode == "team":
         assert arms["Team@4"]["accuracy"] == mean
@@ -509,7 +517,8 @@ def test_common_coverage_and_unmatched(tmp_path):
 
 
 @pytest.mark.parametrize("selector", [True, False])
-def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector):
+@pytest.mark.parametrize("vote", [True, False])
+def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector, vote):
     import sys
 
     import yaml
@@ -522,6 +531,11 @@ def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector):
     team["loop"]["while"]["agent_output_tokens"] = 6000
     if not selector:
         team.pop("selector")
+        team["agents"] = {"roles": {"builder": {"count": 1}, "checker": {"count": 1}}}
+        team["resources"]["message_board"] = {
+            "url": "https://board.example.org",
+            "token_env": "BOARD_TOKEN",
+        }
     (tmp_path / "custom.yaml").write_text(yaml.safe_dump(team))
     manifest = tmp_path / "manifest.yaml"
     bench = {
@@ -530,6 +544,7 @@ def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector):
         "revision": "a" * 40,
         "tasks": ["build"],
         "title": "Software",
+        "vote": vote,
         "solo_prompt": "Build the project.",
     }
     manifest.write_text(
@@ -551,10 +566,12 @@ def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector):
             assert cell["loop"]["while"]["agent_output_tokens"] == 6000
         if mode == "serial":
             assert cell["loop"]["while"]["agent_output_tokens"] == 1952
-        k = cell["agents"]["count"]
+        k = jobs.agent_count(cell)
         records = cohort("build", 4000, mode)[:k]
         for row in records:
             row.update(planned_agents=k, selector_configured=selector and mode != "serial")
+            if not vote:
+                row["answer"] = None
         smol_swarm.write_rows(output / "index.jsonl", records)
         (output / "summary.json").write_text(json.dumps(evidence.summarize(records, draws=10)))
 
@@ -566,6 +583,11 @@ def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector):
     plot_results.main()
     stats = aggregate(load(tmp_path / "plot.csv"))
     assert ("Select@2" in stats) == selector
+    assert ("Vote@2" in stats) == vote
+    assert ("Vote@2" in set(load(tmp_path / "exports/software/base").method)) == vote
+    monkeypatch.setattr(jobs, "launch", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(sys, "argv", ["run_eval_suite.py", *options, "--resume"])
+    suite.main()
     assert stats["Team@2"]["accuracy"][0] == 50
     assert stats["Pass@2"]["accuracy"][0] == 100
     assert stats["S1"]["tokens"][0] == 2
@@ -588,3 +610,45 @@ def test_bare_timeout_is_not_an_agent_deadline(team, tmp_path):
     (tmp_path / "summary.json").write_text(json.dumps(evidence.summarize(records, draws=10)))
     with pytest.raises(ValueError, match="Incomplete"):
         jobs.checked_arms(team, tmp_path)
+
+
+@pytest.mark.parametrize("unextractable", [True, False])
+def test_timeout_abstains_and_checks_correct_votes(team, tmp_path, unextractable):
+    records = cohort(team["task"]["selector"], 4000, "parallel", "timeout")
+    for row, answer, reward in zip(records, ["5", "5", "5", "6"], [None, 1, 1, 0], strict=True):
+        row.update(answer=answer, reward=reward)
+    if unextractable:
+        records[1]["answer"] = None
+    smol_swarm.write_rows(tmp_path / "index.jsonl", records)
+    (tmp_path / "summary.json").write_text(json.dumps(evidence.summarize(records, draws=10)))
+    votes, timeout = jobs.trial_votes(records)
+    assert timeout and votes[0] == (None, False)
+    cell = suite.make_arm(team, "parallel")
+    arms = jobs.checked_arms(cell, tmp_path)
+    assert arms["Vote@4"]["accuracy"] == (None if unextractable else 1)
+    assert arms["Pass@4"]["accuracy"] == 1
+    assert arms["S1"]["accuracy"] == 0.5
+    assert "Vote@4" not in jobs.checked_arms(cell, tmp_path, annotate=True, vote_enabled=False)
+    assert "Vote@4" not in set(load(tmp_path).method)
+
+
+@pytest.mark.parametrize("metric", ["minutes", "tokens"])
+def test_no_common_measurements(tmp_path, metric):
+    for mode in ("team", "parallel", "serial"):
+        folder = tmp_path / mode
+        folder.mkdir()
+        (folder / "summary.json").write_text(json.dumps(summary("one", 1000, mode)))
+    data = load(tmp_path)
+    data.loc[data.method == "serial", [metric, "outcome"]] = [None, "timeout"]
+    with pytest.raises(ValueError, match=f"No common tasks with {metric}"):
+        render(data, None, tmp_path / "plot.png", "Missing measurements")
+
+
+@pytest.mark.parametrize(
+    "setting", ["model: alice/model", "revision: a123", "model: alice/model\nrevision: null"]
+)
+def test_manifest_model_revision_pair(tmp_path, setting):
+    path = tmp_path / "benchmarks.yaml"
+    path.write_text(setting + "\nbenchmarks: {}\n")
+    with pytest.raises(ValueError, match="both model and revision"):
+        suite.manifest(path)

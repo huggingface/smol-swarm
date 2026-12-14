@@ -91,7 +91,8 @@ def launch(cell, output, timeout):
     cell = deepcopy(cell)
     cell["name"] = name
     board = None
-    if "message_board" in (cell.get("resources") or {}):
+    resources = cell.get("resources") or {}
+    if "message_board" in resources and not (resources["message_board"] or {}).get("url"):
         board = f"{cell['namespace']}/{name}"
         check_board_available(board)
         cell["resources"]["message_board"] = {
@@ -194,8 +195,10 @@ def trial_votes(records):
     for row in records:
         expired = row.get("exception_type") == "AgentTimeoutError"
         reward = row.get("reward")
+        answer = row.get("answer")
         if expired and reward is None:
-            reward = 0
+            # Missing verification counts as a failure but cannot contradict a verified vote.
+            answer, reward = None, 0
         if (
             row.get("exception_type") not in (None, "AgentTimeoutError")
             or row.get("agent_outcome") not in (None, "timeout" if expired else "completed")
@@ -205,7 +208,7 @@ def trial_votes(records):
             or not math.isfinite(reward)
         ):
             raise ValueError(f"Incomplete Trial for {row['agent']}")
-        votes.append((row.get("answer"), reward >= 1))
+        votes.append((answer, reward >= 1))
         timeout |= expired
     if not timeout and any(r.get("run_outcome") == "timeout" for r in records):
         raise ValueError("Incomplete cohort with unexplained timeout")
@@ -228,7 +231,11 @@ def score_timeout(arms, expected, records, votes):
             score = float(any(correct))
         elif name.startswith("Vote@"):
             try:
-                score = voting.vote_score(votes)
+                score = (
+                    voting.vote_score(votes)
+                    if all(not ok or voting.canonical(answer) for answer, ok in votes)
+                    else None
+                )
             except ValueError:
                 score = None  # Conflicting verifier rewards.
         elif name.startswith("Select"):
@@ -246,7 +253,7 @@ def score_timeout(arms, expected, records, votes):
         metrics["accuracy"] = score
 
 
-def checked_arms(cell, output, *, annotate=False):
+def checked_arms(cell, output, *, annotate=False, vote_enabled=True):
     """Separate completed attempts with unavailable metrics from broken exports."""
     records = trials(cell, output)
     path = output / "summary.json"
@@ -256,22 +263,27 @@ def checked_arms(cell, output, *, annotate=False):
     if len(tasks) != 1 or tasks[0]["task"].split("/")[-1] != task:
         raise ValueError(f"Expected exactly one summary for {task} in {output}")
     arms = tasks[0]["arms"]
-    count = cell["agents"]["count"]
+    count = agent_count(cell)
     mode = cell["mode"]
+    vote = f"Vote@{count}"
     expected = {
         "team": [f"Team@{count}", f"Select(Team@{count})"],
-        "parallel": ["S1", f"Pass@{count}", f"Vote@{count}", f"Select@{count}"],
+        "parallel": ["S1", f"Pass@{count}", vote, f"Select@{count}"],
         "serial": ["serial"],
     }[mode]
     if not records[0].get("selector_configured") and not (cell.get("selector") or {}).get(
         "enabled"
     ):
         expected = [arm for arm in expected if not arm.startswith("Select")]
+    if mode == "parallel":
+        # Keep Legion's original evidence available if a later analysis enables voting.
+        summary["vote_enabled"] = vote_enabled
+        if not vote_enabled:
+            expected.remove(vote)
     votes, timeout = trial_votes(records)
     if timeout:
         score_timeout(arms, expected, records, votes)
-    elif mode == "parallel":
-        vote = f"Vote@{count}"
+    elif mode == "parallel" and vote_enabled:
         if not any(voting.canonical(a) for a, _ in votes):
             missing = any(ok for _, ok in votes)
             arms[vote] = {
@@ -305,14 +317,14 @@ def checked_arms(cell, output, *, annotate=False):
                 or not (0 <= value <= 1 if field == "accuracy" else value > 0)
             ):
                 raise ValueError(f"Incomplete {task} export for {arm}: invalid {field}")
-    if annotate and any("outcome" in metrics for metrics in arms.values()):
+    if annotate and (mode == "parallel" or timeout):
         updated = json.dumps(summary, indent=2)
         if path.read_text() != updated:
             with tempfile.TemporaryDirectory(dir=output) as directory:
                 staged = Path(directory) / path.name
                 staged.write_text(updated)
                 staged.replace(path)
-    return arms
+    return {name: arms[name] for name in expected}
 
 
 def record_budget(path, tokens, team_budget):
@@ -334,9 +346,17 @@ def record_budget(path, tokens, team_budget):
 
 
 def run_cell(
-    cell, output, destination, *, timeout=10800, resume=False, team_budget=None, evaluation=True
+    cell,
+    output,
+    destination,
+    *,
+    timeout=10800,
+    resume=False,
+    team_budget=None,
+    evaluation=True,
+    vote_enabled=True,
 ):
-    """Retain validated attempts across sync failures. Only mark completion after sync."""
+    """Retain staged attempts across sync failures. Publish the local directory after sync."""
     marker = output / "cell.json"
     pending = output.with_name(f".partial-{output.name}-sync")
     work = pending / "export"
@@ -351,7 +371,7 @@ def run_cell(
                 raise ValueError(f"Configuration changed for {output}")
             try:
                 if evaluation:
-                    return checked_arms(cell, output, annotate=True)
+                    return checked_arms(cell, output, annotate=True, vote_enabled=vote_enabled)
                 trials(cell, output)
                 return {}
             except (FileNotFoundError, ValueError, KeyError) as error:
@@ -363,14 +383,16 @@ def run_cell(
     if pending.exists():
         if json.loads((pending / "config.json").read_text()) != cell:
             raise ValueError(f"Configuration changed for {pending}")
-        arms = checked_arms(cell, work, annotate=True) if evaluation else {}
+        arms = (
+            checked_arms(cell, work, annotate=True, vote_enabled=vote_enabled) if evaluation else {}
+        )
     else:
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=".partial-") as staging:
             staged = Path(staging)
             export_dir = staged / "export"
             launch(cell, export_dir, timeout)
             if evaluation:
-                arms = checked_arms(cell, export_dir, annotate=True)
+                arms = checked_arms(cell, export_dir, annotate=True, vote_enabled=vote_enabled)
                 if team_budget is not None:
                     record_budget(export_dir, arms["serial"]["output_tokens"], team_budget)
             else:
@@ -378,8 +400,8 @@ def run_cell(
                 arms = {}
             (staged / "config.json").write_text(json.dumps(cell))
             staged.rename(pending)
-    subprocess.run(["hf", "buckets", "sync", str(work), destination], check=True)
     (work / "cell.json").write_text(json.dumps(cell, indent=2))
+    subprocess.run(["hf", "buckets", "sync", str(work), destination], check=True)
     work.rename(output)
     shutil.rmtree(pending)
     return arms
