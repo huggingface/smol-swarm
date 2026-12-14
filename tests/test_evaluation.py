@@ -61,6 +61,8 @@ def cohort(task, tokens, mode="team", failure=None):
     elif failure == "no_answer":
         for row in records:
             row.update(answer="", reward=0)
+    elif failure == "unextractable_vote":
+        records[1]["answer"] = None
     elif failure == "contradictory_vote":
         records[0]["answer"] = records[1]["answer"]
     elif failure == "errored":
@@ -338,6 +340,7 @@ def test_board_ownership(hub):
     [
         ("parallel", "no_answer", "Vote@4"),
         ("parallel", "contradictory_vote", "Vote@4"),
+        ("parallel", "unextractable_vote", "Vote@4"),
         ("team", "timeout", "Team@4"),
         ("serial", "timeout", "serial"),
         ("parallel", "timeout", "Pass@4"),
@@ -382,7 +385,8 @@ def test_scored_failures_are_final(tmp_path, monkeypatch, mode, outcome, arm):
     assert row.outcome == ("timeout" if outcome == "no_usage" else outcome)
     stats = aggregate(frame)
     baseline = frame[(frame.task == "next") & (frame.method == arm)].iloc[0]
-    assert stats[arm]["accuracy"][0] == baseline.accuracy / 2
+    expected = baseline.accuracy if outcome in ("timeout", "no_usage") else 0
+    assert stats[arm]["accuracy"][0] == (baseline.accuracy + expected) / 2
     if outcome == "no_answer":
         assert row.accuracy == 0 and row.tokens == 4.1
     elif outcome == "no_usage":
@@ -417,3 +421,88 @@ def test_generation_keeps_healthy_teammates(team, tmp_path, monkeypatch):
     assert (output / "cell.json").is_file()
     assert len(jobs.trials(team, output)) == 4
     sync.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"agent_outcome": "worker_lost"},
+        {"exception_type": "EnvironmentStartTimeoutError", "agent_outcome": "timeout"},
+        {"exception_type": "TimeoutError"},
+        {"agent_outcome": "timeout"},
+        {"reward": None},
+        {"reward": float("nan")},
+    ],
+)
+def test_mixed_timeout_is_incomplete(team, tmp_path, failure):
+    records = cohort(team["task"]["selector"], 4100, failure="timeout")
+    records[1].update(failure)
+    smol_swarm.write_rows(tmp_path / "index.jsonl", records)
+    (tmp_path / "summary.json").write_text(json.dumps(evidence.summarize(records, draws=10)))
+    with pytest.raises(ValueError, match="Incomplete"):
+        jobs.checked_arms(team, tmp_path)
+
+
+@pytest.mark.parametrize("reward", [None, 1])
+@pytest.mark.parametrize("mode", ["team", "parallel", "serial"])
+def test_timeout_grade_and_cost(team, tmp_path, mode, reward):
+    cell = suite.make_arm(team, mode)
+    records = cohort(team["task"]["selector"], 4000, mode, "timeout")
+    records[0].update(answer="1" if reward else "0", reward=reward)
+    smol_swarm.write_rows(tmp_path / "index.jsonl", records)
+    (tmp_path / "summary.json").write_text(json.dumps(evidence.summarize(records, draws=10)))
+    arms = jobs.checked_arms(cell, tmp_path, annotate=True)
+    assert all(arm["outcome"] == "timeout" for arm in arms.values())
+    for name, arm in arms.items():
+        assert arm["output_tokens"] == (1000 if name == "S1" else 4000)
+    mean = 0.75 if reward else 0.5
+    if mode == "parallel":
+        assert arms["S1"]["accuracy"] == mean
+        assert arms["Pass@4"]["accuracy"] == 1
+        assert arms["Vote@4"]["accuracy"] == (1 if reward else 0.5)
+        assert arms["Select@4"]["accuracy"] == (reward or 0)
+    elif mode == "team":
+        assert arms["Team@4"]["accuracy"] == mean
+    else:
+        assert arms["serial"]["accuracy"] == (reward or 0)
+
+
+def test_stale_pending(team, tmp_path, monkeypatch):
+    pending = tmp_path / ".partial-team-sync"
+    pending.mkdir()
+    (pending / "config.json").write_text("{}")
+    monkeypatch.setattr(jobs, "launch", lambda cell, work, timeout: write_export(work, cell, 5000))
+    monkeypatch.setattr(jobs, "subprocess", SimpleNamespace(run=Mock()))
+    jobs.run_cell(team, tmp_path / "team", "destination", resume=True)
+    assert not pending.exists()
+
+
+def test_common_coverage_and_unmatched(tmp_path):
+    for i in range(3):
+        for mode in ("team", "parallel", "serial"):
+            root = tmp_path / f"task-{i}" / mode
+            root.mkdir(parents=True)
+            (root / "summary.json").write_text(json.dumps(summary(str(i), (i + 1) * 1000, mode)))
+    base = load(tmp_path)
+    sft = base.copy()
+    serial = base.method == "serial"
+    base.loc[serial, "accuracy"] = 100
+    base.loc[serial & (base.task == "2"), ["accuracy", "tokens", "minutes", "outcome"]] = [
+        None,
+        None,
+        None,
+        "unmatched",
+    ]
+    sft.loc[(sft.task == "1") & (sft.method == "S1"), ["minutes", "outcome"]] = [None, "timeout"]
+    base.loc[base.task == "1", "minutes"] = 100
+    stats = aggregate(base, sft)
+    assert stats["serial"]["accuracy"][0] == pytest.approx(200 / 3)
+    assert stats["Team@4"]["tokens"][0] == 1.5
+    assert stats["Team@4"]["minutes"][0] == 48 / 60
+    render(base, sft, tmp_path / "compare.png", "coverage")
+    csv = load(tmp_path / "compare.csv")
+    assert set(csv.unmatched_count) == {1}
+    assert set(csv.loc[csv.method == "serial", "tokens_measured"]) == {2}
+    assert set(csv.loc[csv.method == "Team@4", "tokens_measured"]) == {3}
+    assert csv.loc[csv.minutes_included, "task"].nunique() == 1
+    assert set(load(tmp_path / "compare.sft.csv").unmatched_count) == {0}

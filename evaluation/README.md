@@ -24,13 +24,14 @@ Each team creates an isolated public board Space with a protected snapshot bucke
 
 ## Scored failures
 
-A complete cohort stays in the evaluation even when Legion leaves metrics empty. Resume never redraws these attempts. See the per-task `outcome` in `summary.json` and the plot CSV.
+A complete cohort stays in the evaluation when a vote is unscorable or an agent reaches its deadline. Other failures, including a lost worker or an environment timeout alongside an agent timeout, invalidate the export. Resume never redraws these attempts. See the per-task `outcome` in `summary.json` and the plot CSV.
 
 - `no_answer` gives Vote@4 zero accuracy and the same cost as Pass@4 when no canonical answers exist.
 - `contradictory_vote` preserves a null vote score when identical answers received conflicting grades.
-- `timeout` preserves null scores and any available measured token usage. The cohort total appears on each Trial and is counted once.
+- `unextractable_vote` marks a null vote when a correct Trial lacks a canonical answer.
+- `timeout` requires an `AgentTimeoutError` on every expired Trial and grades on all other Trials. Each agent gets credit for a recorded reward of at least one. A missing timeout reward scores zero. Team and S1 average the agents' scores, Pass credits any success, Vote uses Legion's plurality rule and Select uses the recorded choice. Serial uses its own Trial. Timeout costs use the recorded cohort output once per arm, divided by team size for S1.
 
-Plots report a conservative accuracy lower bound. Null scores from timeouts and disputed votes count as zero. Cost and latency averages use available measurements. Unmatched serial runs contribute to neither accuracy nor costs. Inspect the CSV for coverage before comparing checkpoints.
+Accuracy includes every task. Missing scores and unmatched serial attempts count as zero, giving a lower bound. For each of output tokens and latency, means use only tasks measured in every arm and both checkpoints when comparing runs. The CSV records each arm's `tokens_measured` and `minutes_measured` counts, per-task `tokens_included` and `minutes_included` flags and the checkpoint's `unmatched_count`.
 
 ## Plot
 

@@ -51,7 +51,7 @@ def load(source):
             arms = row["arms"]
             team = arms.get("Team@4", {})
             if team.get("outcome") == "timeout" and team.get("output_tokens") is None:
-                arms["serial"] = {"outcome": "unmatched"}
+                arms["serial"] = {"outcome": "unmatched", "accuracy": 0.0}
             for method, values in arms.items():
                 if method not in METHODS:
                     continue
@@ -78,10 +78,24 @@ def load(source):
     return pd.DataFrame(records)
 
 
-def aggregate(frame):
+def coverage(frame, other=None):
+    """Use the intersection across arms and, for comparisons, across checkpoints."""
+    data = frame.copy()
+    data["unmatched_count"] = (data.outcome == "unmatched").sum()
+    for metric in ("tokens", "minutes"):
+        data[f"{metric}_measured"] = frame.groupby("method")[metric].transform("count")
+        missing = set(frame.loc[frame[metric].isna(), "task"])
+        if other is not None:
+            missing.update(other.loc[other[metric].isna(), "task"])
+        data[f"{metric}_included"] = ~data.task.isin(missing)
+    return data
+
+
+def aggregate(frame, other=None):
     """Bootstrap tasks, keeping the same problem set for every method."""
     if frame.empty or frame.duplicated(["method", "task"]).any() or frame.rates.nunique() != 1:
         raise ValueError("Use a single benchmark and checkpoint at common replay rates")
+    frame = coverage(frame, other)
     result = {}
     for key in METHODS:
         group = frame[frame.method == key].sort_values("task")
@@ -93,11 +107,15 @@ def aggregate(frame):
             values = group[metric].astype(float)
             if metric == "accuracy":
                 # Conservative lower bound. Never drop a failed attempt from the denominator.
-                failed = outcomes.isin(["timeout", "contradictory_vote"])
+                failed = outcomes.isin(
+                    ["timeout", "contradictory_vote", "unextractable_vote", "unmatched"]
+                )
                 values = values.mask(failed & values.isna(), 0)
             else:
-                values = values[~(outcomes.eq("timeout") & values.isna())]
-            values = values[~outcomes.eq("unmatched")].to_numpy()
+                if (values.isna() & ~outcomes.isin(["timeout", "unmatched"])).any():
+                    raise ValueError(f"Invalid or missing {metric} measurements for {key}")
+                values = values[group[f"{metric}_included"]]
+            values = values.to_numpy()
             if (
                 not np.isfinite(values).all()
                 or (values < 0).any()
@@ -204,11 +222,11 @@ def compare_plot(base, sft):
 
 
 def render(frame, other, output, title):
-    stats = aggregate(frame)
     if other is not None and (
         set(frame.task) != set(other.task) or set(frame.rates) != set(other.rates)
     ):
         raise ValueError("Base and SFT must cover identical tasks at identical replay rates")
+    stats = aggregate(frame, other)
     with plt.rc_context(
         {
             "axes.spines.top": False,
@@ -222,19 +240,21 @@ def render(frame, other, output, title):
         }
     ):
         fig, headline = (
-            budget_plot(stats) if other is None else compare_plot(stats, aggregate(other))
+            budget_plot(stats) if other is None else compare_plot(stats, aggregate(other, frame))
         )
         fig.text(0.07, 0.91, headline, weight="bold", size=16)
         if any(
             "outcome" in data
-            and data.outcome.isin(["timeout", "contradictory_vote", "unmatched"]).any()
+            and data.outcome.isin(
+                ["timeout", "contradictory_vote", "unextractable_vote", "unmatched"]
+            ).any()
             for data in (frame, other)
             if data is not None
         ):
             fig.text(
                 0.07,
                 0.79,
-                "Timeouts and disputed votes count as zero. Costs use available evidence. Unmatched serial runs are omitted.",
+                "Missing grades and unmatched serial runs score zero. Costs and latencies use common tasks.",
                 size=9,
             )
         fig.text(
@@ -246,9 +266,9 @@ def render(frame, other, output, title):
         output.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(output, dpi=200, bbox_inches="tight")
         plt.close(fig)
-    frame.to_csv(output.with_suffix(".csv"), index=False)
+    coverage(frame, other).to_csv(output.with_suffix(".csv"), index=False)
     if other is not None:
-        other.to_csv(output.with_suffix(".sft.csv"), index=False)
+        coverage(other, frame).to_csv(output.with_suffix(".sft.csv"), index=False)
 
 
 def main():

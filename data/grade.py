@@ -22,6 +22,7 @@ from smol_swarm import rows
 from smol_swarm.messages import context
 
 logger = logging.getLogger(__name__)
+MAX_JUDGE_ANSWER = 8192
 OPERATORS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -40,11 +41,10 @@ def normalize(answer):
         else:
             break
         value = value.strip().rstrip(".,;:").strip()
-    value = "".join(value.split())
     # A comma inside a tuple may separate two coordinates.
     if re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", value):
         value = value.replace(",", "")
-    return value
+    return re.sub(r"((?<=\d)\s+(?=\d))|\s+", r"\1", value)
 
 
 def number(value):
@@ -105,6 +105,8 @@ def equivalent(problem, answer, reference, judge=None):
         pass
     if judge is None:
         return False
+    if len(str(answer)) > MAX_JUDGE_ANSWER:
+        return None  # Never let a truncated answer earn a positive verdict.
     messages = [
         {
             "role": "system",
@@ -123,8 +125,10 @@ def equivalent(problem, answer, reference, judge=None):
             return {"YES": True, "NO": False}.get(verdict)
         except (OSError, httpx2.HTTPError) as error:
             status = getattr(getattr(error, "response", None), "status_code", None)
-            if status is not None and status not in (408, 429) and status < 500:
+            if status in (401, 402, 403, 404):
                 raise
+            if status is not None and status not in (408, 429) and status < 500:
+                break
             if attempt == 2:
                 break
             time.sleep(2**attempt)

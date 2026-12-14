@@ -383,7 +383,7 @@ def test_filter_configuration_error(monkeypatch, tmp_path, trace):
     assert not output.exists()
 
 
-@pytest.mark.parametrize("status", [400, 401, 403, 404])
+@pytest.mark.parametrize("status", [401, 402, 403, 404])
 def test_judge_configuration_error(status, tmp_path):
     from huggingface_hub.errors import HfHubHTTPError
 
@@ -404,3 +404,31 @@ def test_number_formatting():
     assert equivalent("?", "$-1,000,000.5$", "-1000000.5")
     assert equivalent("?", "(1, 2)", "(1,2)")
     assert not equivalent("?", "(1, 000)", "(1000)")
+    for prediction, reference in [
+        ("1, 234", "1234"),
+        ("3, 125", "3125"),
+        ("2 3", "23"),
+        ("2   3", "23"),
+    ]:
+        assert not equivalent("?", prediction, reference)
+
+
+@pytest.mark.parametrize("status", [400, 413])
+def test_judge_row_error(status, tmp_path):
+    from huggingface_hub.errors import HfHubHTTPError
+
+    judge = Mock()
+    judge.chat_completion.side_effect = HfHubHTTPError(
+        "failed", response=Mock(headers={}, status_code=status)
+    )
+    write_rows(
+        tmp_path / "index.jsonl",
+        [
+            {"task": "x", "job": "j", "trial": "t1", "agent": str(i), "answer": answer}
+            for i, answer in enumerate(["x" * 100000, "wrong", "right"])
+        ],
+    )
+    rows = list(graded(tmp_path, {"x": {"task": "x", "problem": "?", "reference": "right"}}, judge))
+    assert [row["judge_failed"] for row in rows] == [True, True, False]
+    assert rows[-1]["agent_correct"]
+    judge.chat_completion.assert_called_once()

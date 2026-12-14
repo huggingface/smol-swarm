@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -158,10 +159,63 @@ def trials(cell, output):
     return list(latest.values())
 
 
-def timed_out(row):
-    return row.get("exception_type") in ("AgentTimeoutError", "TimeoutError") or (
-        not row.get("exception_type") and row.get("agent_outcome") == "timeout"
-    )
+def trial_votes(records):
+    """Only an agent reaching its own deadline can stand in for a missing grade."""
+    votes = []
+    timeout = False
+    for row in records:
+        expired = row.get("exception_type") == "AgentTimeoutError"
+        reward = row.get("reward")
+        if expired and reward is None:
+            reward = 0
+        if (
+            row.get("exception_type") not in (None, "AgentTimeoutError")
+            or row.get("agent_outcome") not in (None, "timeout" if expired else "completed")
+            or row.get("run_outcome") not in (None, "completed", "timeout")
+            or row.get("status") not in (None, "completed")
+            or type(reward) not in (int, float)
+            or not math.isfinite(reward)
+        ):
+            raise ValueError(f"Incomplete Trial for {row['agent']}")
+        votes.append((row.get("answer"), reward >= 1))
+        timeout |= expired
+    if not timeout and any(r.get("run_outcome") == "timeout" for r in records):
+        raise ValueError("Incomplete cohort with unexplained timeout")
+    return votes, timeout
+
+
+def score_timeout(arms, expected, records, votes):
+    # Legion repeats the cohort total on each Trial. Never sum those copies.
+    tokens = (records[0].get("tokens") or {}).get("output")
+    selected = records[0].get("selection") or {}
+    correct = [ok for _, ok in votes]
+    for name in expected:
+        metrics = arms.setdefault(name, {})
+        metrics["outcome"] = "timeout"
+        metrics.setdefault("latency_s", None)
+        metrics.setdefault("output_tokens", None)
+        if tokens and tokens > 0:
+            metrics["output_tokens"] = tokens / len(records) if name == "S1" else tokens
+        if name.startswith("Pass@"):
+            score = float(any(correct))
+        elif name.startswith("Vote@"):
+            try:
+                score = voting.vote_score(votes)
+            except ValueError:
+                score = None  # Conflicting verifier rewards.
+        elif name.startswith("Select"):
+            score = next(
+                (
+                    float(ok)
+                    for row, ok in zip(records, correct, strict=True)
+                    if row["agent"] == selected.get("agent")
+                    and row["trial"] == selected.get("trial")
+                ),
+                None,
+            )
+        else:
+            score = sum(correct) / len(records)
+        metrics["accuracy"] = score
 
 
 def checked_arms(cell, output, *, annotate=False):
@@ -181,38 +235,31 @@ def checked_arms(cell, output, *, annotate=False):
         "parallel": ["S1", f"Pass@{count}", f"Vote@{count}", f"Select@{count}"],
         "serial": ["serial"],
     }[mode]
-    timeout = any(timed_out(r) for r in records)
-    if mode == "parallel" and not timeout:
-        vote = f"Vote@{count}"
-        votes = [
-            (r.get("answer"), r["reward"] >= 1)
-            for r in records
-            if type(r.get("reward")) in (float, int)
-        ]
-        if len(votes) == count and arms.get(f"Pass@{count}", {}).get("accuracy") is not None:
-            if not any(voting.canonical(a) for a, _ in votes):
-                arms[vote] = {**arms[f"Pass@{count}"], "accuracy": 0.0, "outcome": "no_answer"}
-            elif vote in arms and arms[vote].get("accuracy") is None:
-                try:
-                    voting.vote_score(votes)
-                except ValueError:
-                    arms[vote]["outcome"] = "contradictory_vote"
+    votes, timeout = trial_votes(records)
     if timeout:
-        # Legion repeats the cohort total on each Trial. Never sum those copies.
-        tokens = (records[0].get("tokens") or {}).get("output")
-        for name in expected:
-            metrics = arms.setdefault(
-                name, dict.fromkeys(("accuracy", "latency_s", "output_tokens"))
-            )
-            metrics["outcome"] = "timeout"
-            if name in (f"Team@{count}", "serial") and tokens and tokens > 0:
-                metrics["output_tokens"] = tokens
+        score_timeout(arms, expected, records, votes)
+    elif mode == "parallel":
+        vote = f"Vote@{count}"
+        if not any(voting.canonical(a) for a, _ in votes):
+            arms[vote] = {**arms[f"Pass@{count}"], "accuracy": 0.0, "outcome": "no_answer"}
+        elif vote in arms and arms[vote].get("accuracy") is None:
+            try:
+                voting.vote_score(votes)
+            except ValueError:
+                arms[vote]["outcome"] = "contradictory_vote"
+            else:
+                arms[vote]["outcome"] = "unextractable_vote"
     for arm in expected:
         metrics = arms.get(arm, {})
         for field in ("accuracy", "latency_s", "output_tokens"):
             value = metrics.get(field)
             if value is None and (
-                timeout or (field == "accuracy" and metrics.get("outcome") == "contradictory_vote")
+                timeout
+                or (
+                    arm.startswith("Vote@")
+                    and field == "accuracy"
+                    and metrics.get("outcome") in ("contradictory_vote", "unextractable_vote")
+                )
             ):
                 continue
             if (
@@ -251,6 +298,9 @@ def run_cell(
     marker = output / "cell.json"
     pending = output.with_name(f".partial-{output.name}-sync")
     work = pending / "export"
+    if pending.is_dir() and not work.exists():
+        # A crash after the final rename can leave just the staging metadata.
+        shutil.rmtree(pending)
     if not resume and (output.exists() or pending.exists()):
         raise FileExistsError(output)
     if output.exists():
@@ -289,6 +339,5 @@ def run_cell(
     subprocess.run(["hf", "buckets", "sync", str(work), destination], check=True)
     (work / "cell.json").write_text(json.dumps(cell, indent=2))
     work.rename(output)
-    (pending / "config.json").unlink()
-    pending.rmdir()
+    shutil.rmtree(pending)
     return arms
