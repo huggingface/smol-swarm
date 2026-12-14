@@ -270,6 +270,7 @@ def test_training_kernels(monkeypatch, capsys):
 @pytest.mark.parametrize("publish", [True, False])
 def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
     import sys
+    from contextlib import nullcontext
 
     from scripts import sft
 
@@ -280,13 +281,24 @@ def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
         sft.main()
     path = tmp_path / "custom.yaml"
     monkeypatch.setattr(
-        sys, "argv", [*sys.argv, "--model-revision", "my-pin", "--config", str(path)]
+        sys,
+        "argv",
+        [
+            *sys.argv,
+            "--model-revision",
+            "my-pin",
+            "--config",
+            str(path),
+            "--chat-template",
+            "staged.jinja",
+        ],
     )
     config = SimpleNamespace(
         model_init_kwargs={"revision": "old"},
         output_dir="output",
         push_to_hub=publish,
         chat_template_path="custom.jinja",
+        main_process_first=Mock(return_value=nullcontext()),
     )
     monkeypatch.setattr(sft, "load_config", Mock(return_value=config))
     monkeypatch.setattr(sft, "load_dataset", Mock())
@@ -305,6 +317,7 @@ def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
     sft.load_config.assert_called_once_with(path, "alice")
     assert not sft.SFTTrainer.call_args.kwargs["callbacks"]
     assert config.model_init_kwargs["revision"] == "my-pin"
+    assert config.chat_template_path == "staged.jinja"
     tokenizer.from_pretrained.assert_called_once_with("alice/custom", revision="my-pin")
     save.assert_called_once_with("alice/custom", "my-pin", "output", "custom")
     trainer.train.assert_called_once_with()
@@ -316,9 +329,13 @@ def test_custom_launcher_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_NAMESPACE", "alice")
     config = tmp_path / "custom recipe.yaml"
     config.write_text("output_dir: custom\n")
+    template = tmp_path / "my template.jinja"
+    template.write_text("{{ messages }}")
     output = subprocess.check_output(
         [
             ROOT / "recipes/launch_sft.sh",
+            "--chat-template",
+            template,
             "--config",
             config,
             "--accelerate-config",
@@ -333,5 +350,71 @@ def test_custom_launcher_paths(tmp_path, monkeypatch):
         text=True,
     )
     assert "train selected-accelerate.yaml" in output
+    assert "--chat-template selected-chat-template.jinja" in output
     assert "--config selected-sft.yaml" in output and "--model alice/custom" in output
     assert "--model-revision new" in output
+
+
+@pytest.mark.parametrize("assistant_only", [True, False])
+def test_unknown_tool_template_fallback(assistant_only, caplog):
+    from tokenizers.pre_tokenizers import ByteLevel
+    from transformers import Qwen3_5Tokenizer
+    from trl.chat_template_utils import is_chat_template_prefix_preserving, supports_tool_calling
+
+    from scripts.sft import apply_training_template
+
+    # A turn count in the prompt changes the prefix as soon as a tool replies.
+    custom = """{{ messages|length }}
+    {% for m in messages %}
+    {% if m.role == 'assistant' %}
+    {% generation %}{{ m.content }}{{ m.tool_calls|default([])|tojson }}{% endgeneration %}
+    {% else %}{{ m.content }}{% endif %}
+    {% endfor %}"""
+    tokenizer = Qwen3_5Tokenizer(
+        vocab={token: i for i, token in enumerate(ByteLevel.alphabet())}, chat_template=custom
+    )
+    assert supports_tool_calling(tokenizer)
+    assert not is_chat_template_prefix_preserving(tokenizer)
+    config = SimpleNamespace(
+        chat_template_path=None, process_index=0, assistant_only_loss=assistant_only
+    )
+    apply_training_template(tokenizer, config)
+    assert "chat_template_path" in caplog.text
+    assert tokenizer.chat_template == custom
+    encoded = tokenizer.apply_chat_template(
+        [{"role": "user", "content": "prompt"}, {"role": "assistant", "content": "response"}],
+        return_dict=True,
+        return_assistant_tokens_mask=True,
+    )
+    assert any(encoded["assistant_masks"])
+    tokenizer.chat_template = None
+    with pytest.raises(ValueError, match="chat_template_path"):
+        apply_training_template(tokenizer, config)
+
+
+def test_json_conversation_columns():
+    import json
+
+    from datasets import Dataset
+
+    from scripts.sft import decode_conversations
+
+    example = {
+        "messages": [{"role": "user", "content": "test"}, {"role": "assistant", "content": "ok"}],
+        "tools": [{"type": "function", "function": {"name": "read"}}],
+    }
+    raw = Dataset.from_list([{k: json.dumps(v) for k, v in example.items()}])
+    data = decode_conversations(raw)
+    assert data[0] == example
+    assert decode_conversations(data) is data
+
+
+def test_example_train_and_eval_prompts_match():
+    [(cell, _)] = plan(["example"], "alice", "d" * 40)
+    train = Spec.model_validate(cell).loop
+    for name in ("aops-math", "smallmath"):
+        evaluation = Spec.load(EVAL / f"{name}.yaml", env=ENV).loop
+        assert train.prompt == evaluation.prompt
+        assert train.final.prompt == evaluation.final.prompt
+    generic = Spec.load(GEN / "team.yaml", env=ENV).loop
+    assert "answer.txt" not in generic.prompt + generic.final.prompt

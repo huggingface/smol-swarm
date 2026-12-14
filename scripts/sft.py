@@ -1,11 +1,13 @@
 """Fine-tune the text policy under Accelerate FSDP2 and publish the model and Trackio metrics."""
 
 import argparse
+import json
+import logging
 import os
 from pathlib import Path
 
 import yaml
-from datasets import load_dataset
+from datasets import Features, Json, List, Value, load_dataset
 from kernels import Mode, get_kernelized_layers, get_loaded_kernels
 from transformers import AutoProcessor, AutoTokenizer, TrainerCallback
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
@@ -14,6 +16,7 @@ from trl.chat_template_utils import get_training_chat_template
 
 from smol_swarm import BENCHMARKS, ROOT, namespace
 
+logger = logging.getLogger(__name__)
 RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config_sft.yaml"
 
 
@@ -62,11 +65,48 @@ def apply_training_template(tokenizer, config):
     """Keep the prefix-preserving template active beyond TRL dataset preprocessing."""
     if config.chat_template_path is not None:
         return  # SFTTrainer resolves the user's local Jinja file or Hub template.
-    template = get_training_chat_template(tokenizer, require_prefix_preservation=True)
+    try:
+        template = get_training_chat_template(tokenizer, require_prefix_preservation=True)
+    except (ValueError, TypeError) as error:
+        if config.process_index == 0:
+            logger.warning(
+                "TRL could not resolve a prefix-preserving template. Checking the tokenizer's "
+                "own template. Set chat_template_path to supply a training template."
+            )
+        if not tokenizer.chat_template:
+            raise ValueError(
+                "No chat template. Set chat_template_path in the SFT config."
+            ) from error
+        if not config.assistant_only_loss:
+            return
+        try:
+            template = get_training_chat_template(tokenizer, require_prefix_preservation=False)
+        except (ValueError, TypeError) as fallback_error:
+            raise ValueError(
+                "Assistant-only loss requires generation markers. Set chat_template_path "
+                "to a template with {% generation %} blocks."
+            ) from fallback_error
+        if template is not None:
+            tokenizer.chat_template = template
+        return
     if template is not None:
         tokenizer.chat_template = template
         if config.process_index == 0:
             print("Applied TRL's prefix-preserving training chat template", flush=True)
+
+
+def decode_conversations(data):
+    """Accept JSON-encoded conversation columns as well as native Hub lists."""
+    encoded = [key for key in ("messages", "tools") if data.features.get(key) == Value("string")]
+    if not encoded:
+        return data
+    features = Features({**data.features, **{key: List(Json()) for key in encoded}})
+    return data.map(
+        lambda row: {key: json.loads(row[key]) for key in encoded},
+        features=features,
+        writer_batch_size=32,
+        desc="Decode conversation JSON",
+    )
 
 
 def save_processor(model, revision, output_dir, chat_template):
@@ -81,6 +121,9 @@ def save_processor(model, revision, output_dir, chat_template):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=RECIPE)
+    parser.add_argument(
+        "--chat-template", help="Override chat_template_path with a staged Jinja file"
+    )
     parser.add_argument("--dataset", help="Default to the caller's smol-swarm-sft dataset")
     parser.add_argument("--dataset-config", default="clean_relaxed_collab")
     parser.add_argument("--dataset-revision", default="main")
@@ -91,6 +134,8 @@ def main():
         parser.error("Supply --model-revision for a custom --model")
     owner = namespace()
     config = load_config(args.config, owner)
+    if args.chat_template:
+        config.chat_template_path = args.chat_template
     config.model_init_kwargs = config.model_init_kwargs or {}
     if args.model_revision:
         config.model_init_kwargs["revision"] = args.model_revision
@@ -105,6 +150,8 @@ def main():
         revision=args.dataset_revision,
         split="train",
     )
+    with config.main_process_first(desc="decode conversations"):
+        data = decode_conversations(data)
     tokenizer = AutoTokenizer.from_pretrained(args.model, revision=revision)
     apply_training_template(tokenizer, config)
     trainer = SFTTrainer(

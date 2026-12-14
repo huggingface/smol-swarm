@@ -2,14 +2,17 @@
 set -euo pipefail
 dry=false
 config=""
+template=""
 accelerate=""
 args=()
 while (($#)); do
   case "$1" in
     --dry-run) dry=true ;;
-    --help|-h) echo "Usage: $0 [--dry-run] [--config YAML] [--accelerate-config YAML] [sft.py arguments]"; exit 0 ;;
+    --help|-h) echo "Usage: $0 [--dry-run] [--config YAML] [--chat-template JINJA] [--accelerate-config YAML] [sft.py arguments]"; exit 0 ;;
     --config) config=${2:?Missing SFT config path}; shift ;;
     --config=*) config=${1#*=} ;;
+    --chat-template) template=${2:?Missing chat template path}; shift ;;
+    --chat-template=*) template=${1#*=} ;;
     --accelerate-config) accelerate=${2:?Missing Accelerate config path}; shift ;;
     --accelerate-config=*) accelerate=${1#*=} ;;
     *) args+=("$1") ;;
@@ -18,7 +21,11 @@ while (($#)); do
 done
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-# Stage only explicitly selected YAML files alongside the committed source.
+# Stage only explicitly selected files alongside the committed source.
+if [[ -n "$template" ]]; then
+  cp -- "$template" "$stage/selected-chat-template.jinja"
+  args+=(--chat-template selected-chat-template.jinja)
+fi
 if [[ -n "$config" ]]; then
   cp -- "$config" "$stage/selected-sft.yaml"
   args+=(--config selected-sft.yaml)

@@ -27,20 +27,33 @@ Writes default to the account that owns `HF_TOKEN`. Set `HF_NAMESPACE` to overri
 - Copy [the SFT config](recipes/SmolSwarm-9B/sft/config_sft.yaml) to `recipes/YourModel/sft/config_sft.yaml`. Set the model revision, EOS token, context length, output paths and Hub ID. Check kernel support and disable `use_kernels` or `use_liger_kernel` for unsupported models. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
 - Add your held-out dataset and team spec to [benchmarks.yaml](evaluation/benchmarks.yaml). Use the [evaluation guide](evaluation/README.md) to run both checkpoints on the same tasks.
 
-With `MODEL` and `REVISION` set to your base model ID and Hub commit, preview the training Job from the repository root.
+Set `MODEL` and `REVISION` to your base model ID and Hub commit. Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). Preview the training Job from the repository root.
 
 ```bash
 recipes/launch_sft.sh --dry-run \
   --config recipes/YourModel/sft/config_sft.yaml \
   --accelerate-config recipes/YourModel/fsdp2.yaml \
+  --dataset "$HF_NAMESPACE/my-swarm-sft" --dataset-config verified \
   --model "$MODEL" --model-revision "$REVISION"
 ```
 
 The launcher stages committed training code from `HEAD` or `GIT_REVISION` and copies any explicitly selected local YAML files. Keep secrets out of these files. Set `FLAVOR` to match the Accelerate process count and pass `--dataset-revision` to pin the Hub training split. Remove `--dry-run` to submit.
 
+For an uncommitted or external Jinja template, pass `--chat-template path/to/custom.jinja` to the launcher. It copies the file into the Job and overrides `chat_template_path` for this run. Otherwise, use `chat_template_path` for a Hub model ID or a committed template under `recipes/`. If TRL cannot preserve prefixes, training warns and tries the tokenizer’s own template. Assistant-only loss requires generation markers.
+
 ## Worked example · SmolSwarm-9B
 
+With access to the private [HuggingFaceSwarms/aops-math-sft](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-sft/tree/cc72e5740b132ba67fc32cb530c8aae6e349b926) dataset, you can skip trace generation and train directly on the pre-built `clean_relaxed_collab` configuration. The training script decodes the stored JSON conversations. This preview pins the dataset revision. Remove `--dry-run` to submit after checking your publication permissions.
+
+```bash
+recipes/launch_sft.sh --dry-run \
+  --dataset HuggingFaceSwarms/aops-math-sft --dataset-config clean_relaxed_collab \
+  --dataset-revision cc72e5740b132ba67fc32cb530c8aae6e349b926
+```
+
 ### 1. Generate training conversations
+
+Before generating traces, verify that your training prompts do not overlap the held-out tasks in [aops-math-bench@0cd05e07](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) or [SmallMath@8b3dbdfc](https://huggingface.co/datasets/HuggingFaceSwarms/SmallMath/tree/8b3dbdfcee4ab4ac5ae27e3c82086e68307c44a2). Compare problem text as well as IDs, including reformatted or paraphrased problems.
 
 Prepare your own training problems and references using the [data guide](data/README.md). For a first run, put a single example in `problems.jsonl`.
 
@@ -55,6 +68,8 @@ uv run python data/to_messages.py runs/clean.jsonl --output runs/chat.jsonl --pu
 Check how many examples survived and collect enough data for training. A single problem may yield no usable traces.
 
 ### 2. Train SmolSwarm-9B
+
+To train on your own generated conversations, use the default dataset settings.
 
 ```bash
 source .venv/bin/activate
