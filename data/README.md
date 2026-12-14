@@ -10,7 +10,7 @@ Run from the repository root after `uv sync --locked`. Set secrets in your envir
 
 - `HF_TOKEN` needs permission to run Jobs and Sandboxes and manage your repositories, Spaces and Buckets.
 - `HF_INFERENCE_TOKEN` should be a separate, limited token able to access the model Job's proxy. Agents receive this token.
-- For structured AoPS tasks, set the three [HF Router judge variables](../evaluation/README.md#aops-structured-judge) before deploying. For training and SmallMath alone, omit the three judge flags.
+- For structured AoPS tasks, set the [HF Router judge variables](../evaluation/README.md#aops-structured-judge) before deploying. Use a dedicated token with only Inference Providers access for `JUDGE_API_KEY`. For training and SmallMath alone, omit the three judge flags.
 - Use an existing access-controlled runtime bucket for Legion's controller database and raw sessions, which can include credentials. The default is the HF Jobs staging bucket `${HF_NAMESPACE}/jobs-artifacts`. If you have no staging bucket yet, set `LEGION_STATE_BUCKET` to the full ID of a restricted bucket you control. The setup checks its visibility before deployment.
 
 ```bash

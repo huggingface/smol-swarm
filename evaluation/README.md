@@ -48,10 +48,10 @@ The SFT checkpoint intentionally ships TRL’s prefix-preserving training templa
 
 ### AoPS structured judge
 
-For the pinned [AoPS Math Bench](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) verifier, we recommend [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) through HF Router. Set these variables before deploying the controller. This single-token setup requires Inference Providers access and shares the token with the verifier. Use only trusted verifiers. To limit access, set `JUDGE_API_KEY` to a separate inference-only token instead.
+For the pinned [AoPS Math Bench](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) verifier, we recommend [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) through HF Router. Before deploying the controller, load a dedicated token with only Inference Providers access into `HF_JUDGE_TOKEN` using your secret manager. The verifier sandbox receives `JUDGE_API_KEY`, so never use your write-scoped `HF_TOKEN` for it.
 
 ```bash
-export JUDGE_API_KEY="$HF_TOKEN"
+export JUDGE_API_KEY="$HF_JUDGE_TOKEN"
 export JUDGE_BASE_URL=https://router.huggingface.co/v1
 export JUDGE_MODEL=deepseek-ai/DeepSeek-V4.1-Flash
 ```
