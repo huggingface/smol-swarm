@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import logging
 import os
 from pathlib import Path
 
@@ -12,11 +11,10 @@ from kernels import Mode, get_kernelized_layers, get_loaded_kernels
 from transformers import AutoProcessor, AutoTokenizer, TrainerCallback
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
 from trl import SFTConfig, SFTTrainer
-from trl.chat_template_utils import get_training_chat_template
 
 from smol_swarm import BENCHMARKS, ROOT, namespace
+from smol_swarm.templates import set_training_template
 
-logger = logging.getLogger(__name__)
 RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config_sft.yaml"
 
 
@@ -65,34 +63,9 @@ def apply_training_template(tokenizer, config):
     """Keep the prefix-preserving template active beyond TRL dataset preprocessing."""
     if config.chat_template_path is not None:
         return  # SFTTrainer resolves the user's local Jinja file or Hub template.
-    try:
-        template = get_training_chat_template(tokenizer, require_prefix_preservation=True)
-    except (ValueError, TypeError) as error:
-        if config.process_index == 0:
-            logger.warning(
-                "TRL could not resolve a prefix-preserving template. Checking the tokenizer's "
-                "own template. Set chat_template_path to supply a training template."
-            )
-        if not tokenizer.chat_template:
-            raise ValueError(
-                "No chat template. Set chat_template_path in the SFT config."
-            ) from error
-        if not config.assistant_only_loss:
-            return
-        try:
-            template = get_training_chat_template(tokenizer, require_prefix_preservation=False)
-        except (ValueError, TypeError) as fallback_error:
-            raise ValueError(
-                "Assistant-only loss requires generation markers. Set chat_template_path "
-                "to a template with {% generation %} blocks."
-            ) from fallback_error
-        if template is not None:
-            tokenizer.chat_template = template
-        return
-    if template is not None:
-        tokenizer.chat_template = template
-        if config.process_index == 0:
-            print("Applied TRL's prefix-preserving training chat template", flush=True)
+    set_training_template(
+        tokenizer, assistant_only_loss=config.assistant_only_loss, log=config.process_index == 0
+    )
 
 
 def decode_conversations(data):

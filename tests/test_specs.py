@@ -134,9 +134,9 @@ def test_training_template_resolution(monkeypatch, capsys, rank):
     from scripts import sft
 
     resolve = Mock(side_effect=["training", None])
-    monkeypatch.setattr(sft, "get_training_chat_template", resolve)
+    monkeypatch.setattr("smol_swarm.templates.get_training_chat_template", resolve)
     tokenizer = SimpleNamespace(chat_template="original")
-    config = SimpleNamespace(chat_template_path=None, process_index=rank)
+    config = SimpleNamespace(chat_template_path=None, process_index=rank, assistant_only_loss=True)
     sft.apply_training_template(tokenizer, config)
     resolve.assert_called_once_with(tokenizer, require_prefix_preservation=True)
     assert tokenizer.chat_template == "training"
@@ -389,6 +389,12 @@ def test_unknown_tool_template_fallback(assistant_only, caplog):
         return_assistant_tokens_mask=True,
     )
     assert any(encoded["assistant_masks"])
+    if assistant_only:
+        tokenizer.chat_template = custom.replace("{% generation %}", "").replace(
+            "{% endgeneration %}", ""
+        )
+        with pytest.raises(ValueError, match="generation markers"):
+            apply_training_template(tokenizer, config)
     tokenizer.chat_template = None
     with pytest.raises(ValueError, match="chat_template_path"):
         apply_training_template(tokenizer, config)

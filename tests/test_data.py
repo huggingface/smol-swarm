@@ -286,7 +286,7 @@ def test_training_template_and_mask(trace, monkeypatch):
         vocab={token: i for i, token in enumerate(ByteLevel.alphabet())},
         chat_template=qwen3_5_think_chat_template,
     )
-    template = get_training_chat_template(tokenizer, require_prefix_preservation=False)
+    template = get_training_chat_template(tokenizer, require_prefix_preservation=True)
     rendered = tokenizer.apply_chat_template(
         chat, tools=tools, chat_template=template, tokenize=False
     )
@@ -298,6 +298,7 @@ def test_training_template_and_mask(trace, monkeypatch):
     assert "Work together." in rendered and "Omit" not in rendered and "Notice" in rendered
     monkeypatch.setattr("transformers.AutoTokenizer.from_pretrained", lambda *a, **kw: tokenizer)
     encoder = clean_collab.encoder()
+    assert tokenizer.chat_template == template
     encoded = encoder(chat, tools=tools)
     assert any(encoded["assistant_masks"])
     assert rejection(trace, encoder, len(encoded["input_ids"]) - 1) == "too_long"
@@ -362,12 +363,12 @@ def test_pi_defaults_and_recorded_context(trace):
     trace["system_prompt"] = "Session instructions"
     trace["tools"] = [
         {"name": "bash", "description": "Recorded bash", "parameters": {}},
-        {"name": "message_board.read", "parameters": {}},
+        {"name": "write", "parameters": {}},
     ]
     example = training_example(trace)
     assert example["messages"][0]["content"] == "Session instructions\n\n" + budget
-    assert [t["function"]["name"] for t in example["tools"]] == ["read", "bash", "edit", "write"]
-    assert example["tools"][1]["function"]["description"] == "Recorded bash"
+    assert [t["function"]["name"] for t in example["tools"]] == ["bash", "write"]
+    assert example["tools"][0]["function"]["description"] == "Recorded bash"
     trace["system_prompt"] = fallback
     assert training_example(trace)["messages"][0]["content"] == fallback
 
@@ -663,3 +664,91 @@ def test_custom_training_dataset(monkeypatch, tmp_path, trace):
     dataset.push_to_hub.assert_called_once_with(
         "alice/builds-sft", config_name="verified", split="train", private=False
     )
+
+
+@pytest.mark.parametrize(
+    "invalid_name",
+    [
+        'legion-tool message_board.post --json \'{"path": "/tmp/msg.txt"}\'\n</parameter>\n',
+        'legion-tool message_board.read --json \'{"unread": true, "compact": true}\'\n</parameter>\n',
+        "legion-tool message_board.read",
+    ],
+)
+def test_reject_undeclared_calls_even_after_successful_board_read(trace, invalid_name):
+    step = trace["steps"][1]
+    step["tool_calls"][1].update(function_name=invalid_name, arguments={})
+    step["observation"]["results"][0].update(
+        content=f"Tool {invalid_name} not found", extra={"is_error": True}
+    )
+    with pytest.raises(ValueError, match="Undeclared tool"):
+        training_example(trace)
+    assert rejection(trace, encode, require_board=False) == "malformed_messages_or_tools"
+
+
+@pytest.mark.parametrize(
+    "name, arguments",
+    [
+        ("bash", {}),
+        ("bash", {"command": 42}),
+        ("bash", {"command": "pwd", "typo": True}),
+        ("edit", {"path": "file", "edits": [{"oldText": "a"}]}),
+        ("write", {"path": "file"}),
+    ],
+)
+def test_invalid_arguments(trace, name, arguments):
+    trace["steps"][1]["tool_calls"][1].update(function_name=name, arguments=arguments)
+    assert rejection(trace, encode) == "malformed_messages_or_tools"
+
+
+def test_exported_tool_schema(trace):
+    trace["tools"] = [
+        {
+            "type": "function",
+            "function": {
+                "name": "search",
+                "parameters": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {"query": {"type": "string"}},
+                },
+            },
+        },
+        {"name": "write", "parameters": {}},
+    ]
+    assert rejection(trace, encode) == "malformed_messages_or_tools"  # bash absent
+    call = trace["steps"][1]["tool_calls"][0]
+    call["function_name"] = "search"
+    assert rejection(trace, encode) == "malformed_messages_or_tools"  # query absent
+    call["arguments"] = {"query": "legion-tool message_board.read"}
+    assert rejection(trace, encode) == "no_board_activity"
+    assert rejection(trace, encode, require_board=False) is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"extra": {"is_error": True}},
+        {"exit_code": 1},
+        {"content": "Tool legion-tool message_board.read not found"},
+        {"content": "usage: legion-tool [-h]\nCommand exited with code 1"},
+        {"content": "Execution failed"},
+    ],
+)
+def test_board_requires_successful_matching_response(trace, reply):
+    trace["steps"][1]["observation"]["results"][1].update(reply)
+    assert rejection(trace, encode) == "no_board_activity"
+    assert rejection(trace, encode, require_board=False) is None
+
+
+@pytest.mark.parametrize(
+    "command, valid",
+    [
+        ("echo 'legion-tool message_board.read'", False),
+        ("echo '{}' | legion-tool message_board.wait", True),
+        ("/sbx/home/legion-tools/bin/legion-tool message_board.post --json '{}'", True),
+        ("legion-tool message_board.read_other", False),
+    ],
+)
+def test_board_command(trace, command, valid):
+    trace["steps"][1]["tool_calls"][0]["arguments"]["command"] = command
+    assert rejection(trace, encode) == (None if valid else "no_board_activity")

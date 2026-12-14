@@ -3,16 +3,65 @@
 import argparse
 import json
 import re
+import shlex
 from collections import Counter
 from pathlib import Path
 
 from jinja2 import TemplateError
 
 from smol_swarm import BENCHMARKS, rows, write_rows
-from smol_swarm.messages import defaults, messages, training_example
+from smol_swarm.messages import defaults, text, training_example
 
 MAX_LENGTH = 131072
-BOARD = re.compile(r"\bmessage_board\.(?:read|post|wait)\b")
+BOARD = {"message_board.read", "message_board.post", "message_board.wait"}
+FAILED = re.compile(
+    r"^\s*(?:Tool [\s\S]*? not found|(?:legion-tool: )?error:|execution failed|"
+    r".*command not found|command (?:failed|timed out|exited with (?:status|code) [1-9]))",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def board_command(command):
+    """Recognize direct invocations, including absolute paths and shell pipelines."""
+    if not isinstance(command, str):
+        return False
+    shell = shlex.shlex(command, posix=True, punctuation_chars="|&;\n")
+    shell.whitespace = " \t\r"
+    shell.whitespace_split = True
+    start = True
+    try:
+        for token in shell:
+            if start and Path(token).name == "legion-tool" and next(shell, None) in BOARD:
+                return True
+            start = token in {";", "\n", "&&", "|", "||"}
+    except ValueError:
+        return False
+    return False
+
+
+def board_activity(steps):
+    for step in steps:
+        calls = step.get("tool_calls") or []
+        if not calls or (step.get("extra") or {}).get("pi_event_type") in {
+            "compaction",
+            "branch_summary",
+        }:
+            continue
+        replies = {obs["source_call_id"]: obs for obs in step["observation"]["results"]}
+        for call in calls:
+            if call["function_name"] != "bash" or not board_command(
+                call["arguments"].get("command")
+            ):
+                continue
+            reply = replies[call["tool_call_id"]]
+            if any(
+                meta.get("is_error") or meta.get("exit_code")
+                for meta in (reply, reply.get("extra") or {})
+            ):
+                continue
+            if not FAILED.search(text(reply["content"])):
+                return True
+    return False
 
 
 def rejection(row, encode, limit=MAX_LENGTH, *, settings=None, require_board=True):
@@ -26,10 +75,10 @@ def rejection(row, encode, limit=MAX_LENGTH, *, settings=None, require_board=Tru
     ):
         return "missing_problem_or_answer"
     try:
-        chat = messages(row["steps"])
-    except (KeyError, ValueError, TypeError):
+        example = training_example(row, settings=settings)
+    except (KeyError, ValueError, TypeError, AttributeError):
         return "malformed_messages_or_tools"
-    example = training_example(row, chat=chat, settings=settings)
+    chat = example["messages"]
     roles = [m["role"] for m in chat if m["role"] != "system"]
     if not roles or roles[0] != "user" or "assistant" not in roles:
         return "missing_dialogue"
@@ -45,11 +94,7 @@ def rejection(row, encode, limit=MAX_LENGTH, *, settings=None, require_board=Tru
         return "repetition"
     if not row["agent_correct"]:
         return "incorrect_agent"
-    if require_board and not any(
-        BOARD.search(json.dumps(call["function"]))
-        for m in actions
-        for call in m.get("tool_calls", [])
-    ):
+    if require_board and not board_activity(row["steps"]):
         return "no_board_activity"
     try:
         encoded = encode(chat, tools=example["tools"])
@@ -64,13 +109,13 @@ def rejection(row, encode, limit=MAX_LENGTH, *, settings=None, require_board=Tru
 
 def encoder(model=BENCHMARKS["model"], revision=BENCHMARKS["revision"]):
     from transformers import AutoTokenizer
-    from trl.chat_template_utils import get_training_chat_template
+
+    from smol_swarm.templates import set_training_template
 
     tokenizer = AutoTokenizer.from_pretrained(model, revision=revision)
-    template = get_training_chat_template(tokenizer, require_prefix_preservation=False)
+    set_training_template(tokenizer)
     return lambda chat, tools: tokenizer.apply_chat_template(
         chat,
-        chat_template=template,
         tools=tools,
         tokenize=True,
         return_dict=True,
