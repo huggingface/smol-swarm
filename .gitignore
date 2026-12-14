@@ -1,0 +1,15 @@
+.venv/
+.env*
+*.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.legion/
+.trackio/
+runs/
+outputs/
+exports/
+*.jsonl
+*.parquet
+dist/

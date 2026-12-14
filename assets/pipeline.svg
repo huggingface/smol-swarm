@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 334" role="img" aria-labelledby="title desc">
+  <title id="title">SmolSwarm training and evaluation on Hugging Face</title>
+  <desc id="desc">Legion teams produce traces. Graded conversations train a Qwen policy under FSDP2. The trained policy and its base model run the same benchmarks, with serial budgets matched to measured team output.</desc>
+  <style>
+    text {font-family: 'DejaVu Sans', sans-serif; fill: #354b4b; font-size: 15px}
+    .heading {font-size: 24px; font-weight: bold; fill: #111818}
+    .box {fill: #edf6f5}
+    .name {font-size: 17px; font-weight: bold; fill: #005d60}
+    .label {font-size: 13px}
+    .link {fill: none; stroke: #538482; stroke-width: 2}
+    .arrow {fill: #538482}
+  </style>
+  <rect width="980" height="334" fill="white"/>
+  <text x="28" y="42" class="heading">From four-agent traces to a trained math policy</text>
+  <text x="28" y="72">HF Jobs run the workers, inference servers and training. Each agent works in an HF Sandbox.</text>
+  <path d="M28 94 H952" stroke="#c9e0df"/>
+  <rect x="28" y="122" width="200" height="104" rx="7" class="box"/>
+  <rect x="273" y="122" width="200" height="104" rx="7" class="box"/>
+  <rect x="518" y="122" width="181" height="104" rx="7" class="box"/>
+  <rect x="744" y="122" width="208" height="104" rx="7" class="box"/>
+  <text x="46" y="153" class="name">Legion teams</text>
+  <text x="46" y="179">Training problems</text><text x="46" y="202">and a shared board</text>
+  <text x="291" y="153" class="name">Grade and filter</text>
+  <text x="291" y="179">Correct agents with</text><text x="291" y="202">board activity</text>
+  <text x="536" y="153" class="name">SFT on 8 GPUs</text>
+  <text x="536" y="179">Qwen3.5-9B</text><text x="536" y="202">TRL and FSDP2</text>
+  <text x="762" y="153" class="name">Base and SFT</text>
+  <text x="762" y="179">Team and parallel</text><text x="762" y="202">on both benchmarks</text>
+  <path d="M228 174 H263 M473 174 H508 M699 174 H734 M848 226 V262" class="link"/>
+  <path d="M261 168 l10 6 -10 6 Z M506 168 l10 6 -10 6 Z M732 168 l10 6 -10 6 Z M842 260 h12 l-6 10 Z" class="arrow"/>
+  <text x="46" y="252" class="label">Bucket traces</text>
+  <text x="291" y="252" class="label">Hub conversations</text>
+  <text x="536" y="252" class="label">Hub checkpoint</text>
+  <text x="28" y="304" class="label">SmolSwarm  ·  v03.01</text>
+  <text x="391" y="304">Match each serial budget to team output</text>
+  <rect x="744" y="272" width="208" height="48" rx="7" class="box"/>
+  <text x="762" y="303" class="name">Serial evaluation</text>
+</svg>

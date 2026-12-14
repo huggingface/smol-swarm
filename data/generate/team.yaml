@@ -1,0 +1,66 @@
+name: training-team
+mode: team
+namespace: ${HF_NAMESPACE}
+compute:
+  kind: hf-jobs
+bucket_id: ${HF_NAMESPACE}/smol-swarm-traces
+model: Qwen/Qwen3.5-9B
+naming: consecutive-id
+inference:
+  revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+  api_format: vllm_chat_completions
+  api_key_env: HF_INFERENCE_TOKEN
+  hf_jobs:
+    flavor: h200
+    tool_call_parser: qwen3_coder
+    reasoning_parser: qwen3
+    vllm_args: [max_model_len=262144]
+    startup_timeout: 30m
+  max_working: 4
+  reasoning_effort: "off"
+  temperature: 1.0
+  top_p: 1.0
+  top_k: 40
+  context_window: 262144
+task:
+  repo: ${HF_NAMESPACE}/smol-swarm-tasks
+  revision: ${TRAIN_REVISION}
+  selector: train-001
+agents:
+  count: 4
+selector:
+  enabled: true
+resources:
+  message_board:
+    space_id: ${HF_NAMESPACE}/${BOARD_SPACE}
+    private: false
+    channels: [general]
+    wake: [mention, thread, channel]
+tools: [message_board.post, message_board.read, message_board.wait]
+environment:
+  backend: hf-sandbox
+workers:
+  agents_per_worker: 4
+  turn_timeout: 6m
+loop:
+  prompt: >-
+    Read the board, post your plan, and check a teammate's solution independently.
+    Share evidence and disagreements. Write your final answer to /app/answer.txt.
+  every: 24h
+  notices: true
+  "on": [message_board.channel, message_board.mention, message_board.thread]
+  wake:
+    min_gap: 20s
+    max: null
+  while:
+    until: 30m
+    until_from: first_turn
+    quiet: 45s
+    max_rounds: 1000
+    agent_output_tokens: 49152
+  final:
+    agent_output_tokens: 2048
+    prompt: Leave just your final answer in /app/answer.txt and stop.
+limits:
+  run_timeout_seconds: 2400
+  agent_max_turns: 60
