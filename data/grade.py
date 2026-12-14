@@ -141,13 +141,16 @@ def equivalent(problem, answer, reference, judge=None):
 
 def write_grades(output, records):
     """Commit a complete stream atomically, preserving prior grades on interruption."""
+    failures = 0
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         staged = Path(directory) / output.name
         with staged.open("w") as stream:
             for row in records:
+                failures += bool(row.get("judge_failed"))
                 print(json.dumps(row, ensure_ascii=False), file=stream)
         os.replace(staged, output)
+    return failures
 
 
 def verifier_reward(row):
@@ -189,6 +192,8 @@ def graded(root, problems=None, judge=None, *, min_reward=1.0):
                     for agent, r in agents.items()
                 }
             else:
+                if task not in problems:
+                    raise ValueError(f"Missing --reference entry for task {task!r} in {index}")
                 problem = problems[task]
                 scores = {
                     agent: equivalent(
@@ -268,10 +273,20 @@ def main():
     elif args.reference or args.judge:
         parser.error("--reference and --judge require answer grading")
     minimum = 1.0 if args.min_reward is None else args.min_reward
-    if not math.isfinite(minimum):
-        parser.error("--min-reward must be finite")
-    judge = InferenceClient(model=args.judge, timeout=120) if args.judge else None
-    write_grades(args.output, graded(args.exports, problems, judge, min_reward=minimum))
+    if not math.isfinite(minimum) or minimum <= 0:
+        parser.error("--min-reward must be finite and positive")
+    judge = None
+    if args.judge:
+        judge = InferenceClient(model=args.judge, timeout=120)
+        # The router can return 400 for an unsupported model as well as for a bad row.
+        # Check the model with a fixed input before accepting any row-specific failures.
+        judge.chat_completion(
+            messages=[{"role": "user", "content": "Reply with YES."}],
+            temperature=0,
+            max_tokens=2048,
+        )
+    failures = write_grades(args.output, graded(args.exports, problems, judge, min_reward=minimum))
+    print(f"judge_failed={failures}")
 
 
 if __name__ == "__main__":

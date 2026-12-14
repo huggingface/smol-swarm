@@ -143,6 +143,8 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("runs/traces"))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if bool(args.repo) != bool(args.revision):
+        parser.error("Supply --repo and --revision together")
     owner = namespace(args.dry_run)
     if args.tasks:
         tasks = task_list(args.tasks)
@@ -161,16 +163,25 @@ def main():
         )
         repo = f"{owner}/smol-swarm-tasks"
         tasks, revision = upload_problems(problems, repo, args.dry_run)
+    # Only the answer-file example uses the sweep's worked-example prompts.
+    team = args.team or (HERE / "team.yaml" if args.tasks else None)
+    try:
+        generate(plan(tasks, owner, revision, team=team, repo=repo), args.output, args.dry_run)
+    except ValueError as error:
+        parser.error(str(error))
+
+
+def generate(cells, root, dry_run):
     failed = []
-    for cell, timeout in plan(tasks, owner, revision, team=args.team, repo=repo):
+    for cell, timeout in cells:
         task = cell["task"]["selector"]
         pin = cell["task"].get("revision", "main")
         destination = f"hf://buckets/{cell['bucket_id']}/exports/{pin}/{task}"
         print(
             f"{cell['task']['repo']}@{pin} | {task} | {cell['mode']}@{agent_count(cell)} | {destination}"
         )
-        if not args.dry_run:
-            output = args.output / task
+        if not dry_run:
+            output = root / task
             if (output / "cell.json").is_file() or (output / "index.jsonl").is_file():
                 print(f"Skipping existing export for {task}")
                 continue

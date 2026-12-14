@@ -532,3 +532,134 @@ def test_existing_task_repo(monkeypatch, tmp_path):
     tasks.write_text("../bad")
     with pytest.raises(ValueError, match="Invalid task"):
         run.main()
+
+
+@pytest.mark.parametrize("probe_status", [400, 413, 429, None])
+def test_judge_startup(monkeypatch, tmp_path, capsys, probe_status):
+    from huggingface_hub.errors import HfHubHTTPError
+
+    from data import grade
+
+    judge = Mock()
+
+    def error(status):
+        return HfHubHTTPError("failed", response=Mock(headers={}, status_code=status))
+
+    judge.chat_completion.side_effect = (
+        error(probe_status) if probe_status else [Mock(), error(400)]
+    )
+    monkeypatch.setattr(grade, "InferenceClient", Mock(return_value=judge))
+    reference = tmp_path / "reference"
+    write_rows(reference, [PROBLEM])
+    write_rows(
+        tmp_path / "index.jsonl",
+        [
+            {"task": "train-001", "job": "j", "agent": "one", "trial": "t1", "answer": "wrong"},
+            {"task": "train-001", "job": "j", "agent": "two", "trial": "t2", "answer": "4"},
+        ],
+    )
+    output = tmp_path / "grades"
+    output.write_text("prior")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "grade.py",
+            str(tmp_path),
+            "--reference",
+            str(reference),
+            "--judge",
+            "model",
+            "--output",
+            str(output),
+        ],
+    )
+    if probe_status:
+        with pytest.raises(HfHubHTTPError):
+            grade.main()
+        judge.chat_completion.assert_called_once()
+        assert output.read_text() == "prior"
+    else:
+        grade.main()
+        assert judge.chat_completion.call_count == 2
+        assert "judge_failed=1" in capsys.readouterr().out
+        assert [json.loads(line)["agent_correct"] for line in output.read_text().splitlines()] == [
+            False,
+            True,
+        ]
+
+
+def test_missing_reference(tmp_path):
+    write_rows(
+        tmp_path / "index.jsonl", [{"task": "missing", "trial": "t1", "job": "j", "agent": "a"}]
+    )
+    with pytest.raises(ValueError, match="--reference.*missing"):
+        list(graded(tmp_path, {}))
+
+
+@pytest.mark.parametrize("threshold", ["0", "-1", "nan", "inf"])
+def test_positive_minimum(monkeypatch, tmp_path, threshold, capsys):
+    from data import grade
+
+    monkeypatch.setattr(
+        sys, "argv", ["grade.py", str(tmp_path), "--min-reward", threshold, "--output", "out"]
+    )
+    with pytest.raises(SystemExit):
+        grade.main()
+    assert "--min-reward must be finite and positive" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        (["--repo", "alice/builds"], "--repo and --revision"),
+        (["--revision", "new"], "--repo and --revision"),
+        ([], "TRAIN_REVISION"),
+    ],
+)
+def test_generation_input_errors(extra, message, tmp_path, monkeypatch, capsys):
+    tasks = tmp_path / "tasks"
+    tasks.write_text("build")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run.py",
+            "--tasks",
+            str(tasks),
+            "--team",
+            str(run.HERE / "team.yaml"),
+            "--dry-run",
+            *extra,
+        ],
+    )
+    with pytest.raises(SystemExit):
+        run.main()
+    assert message in capsys.readouterr().err
+
+
+def test_custom_training_dataset(monkeypatch, tmp_path, trace):
+    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    dataset = Mock()
+    monkeypatch.setattr(to_messages, "training_dataset", lambda path: dataset)
+    source = tmp_path / "input"
+    write_rows(source, [trace])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "to_messages.py",
+            str(source),
+            "--output",
+            str(tmp_path / "out"),
+            "--push",
+            "--dataset",
+            "builds-sft",
+            "--config",
+            "verified",
+        ],
+    )
+    to_messages.main()
+    dataset.push_to_hub.assert_called_once_with(
+        "alice/builds-sft", config_name="verified", split="train", private=False
+    )
