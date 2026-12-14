@@ -50,6 +50,8 @@ def test_legion(path, tmp_path):
     for key, value in BENCHMARKS["sampling"].items():
         assert getattr(spec.inference, key) == value
     bundle = build_tool_bundle(spec.tools_dir, spec.tools, tmp_path / "bundle")
+    # HF Jobs rebuilds this bundle from the pinned Legion worker environment.
+    assert bundle.sha256 == "cb61f3d7b143485058cd4de0e64970683142a8e3ea62751ba1b4974a210f1193"
     manifest = {
         "registry_commit": spec.task.revision,
         "dataset": spec.task.repo,
