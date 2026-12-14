@@ -127,28 +127,110 @@ def test_launcher_trackio(monkeypatch):
     assert "--label project=sft" in output
 
 
-def test_model_publication(tmp_path):
+@pytest.mark.parametrize("rank", [0, 1])
+def test_training_template_resolution(monkeypatch, capsys, rank):
+    from scripts import sft
+
+    resolve = Mock(side_effect=["training", None])
+    monkeypatch.setattr(sft, "get_training_chat_template", resolve)
+    tokenizer = SimpleNamespace(chat_template="original")
+    config = SimpleNamespace(chat_template_path=None, process_index=rank)
+    sft.apply_training_template(tokenizer, config)
+    resolve.assert_called_once_with(tokenizer, require_prefix_preservation=True)
+    assert tokenizer.chat_template == "training"
+    assert ("prefix-preserving" in capsys.readouterr().out) == (rank == 0)
+    sft.apply_training_template(tokenizer, config)
+    assert tokenizer.chat_template == "training"
+    config.chat_template_path = "custom.jinja"
+    sft.apply_training_template(tokenizer, config)
+    assert resolve.call_count == 2
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_model_publication(tmp_path, explicit, caplog):
+    import torch
+    from datasets import Dataset
+    from tokenizers.pre_tokenizers import ByteLevel
     from transformers import (
         AutoProcessor,
+        GPT2Config,
+        GPT2LMHeadModel,
         Qwen2VLImageProcessor,
         Qwen3_5Tokenizer,
         Qwen3VLProcessor,
         Qwen3VLVideoProcessor,
     )
+    from trl import SFTTrainer
+    from trl.chat_template_utils import (
+        has_generation_markers,
+        is_chat_template_prefix_preserving,
+        is_chat_template_stop_token_trained,
+        qwen3_5_nothink_training_chat_template,
+        qwen3_5_think_chat_template,
+        qwen3_5_think_training_chat_template,
+    )
 
-    from scripts.sft import save_processor
+    from scripts.sft import apply_training_template, save_processor
 
     model = tmp_path / "model"
     output = tmp_path / "checkpoint"
     processor = Qwen3VLProcessor(
         image_processor=Qwen2VLImageProcessor(),
         video_processor=Qwen3VLVideoProcessor(),
-        tokenizer=Qwen3_5Tokenizer(),
+        tokenizer=Qwen3_5Tokenizer(
+            vocab={token: i for i, token in enumerate(ByteLevel.alphabet())},
+            eos_token="<|im_end|>",
+            chat_template=qwen3_5_think_chat_template,
+        ),
+        chat_template=qwen3_5_think_chat_template,
     )
     processor.save_pretrained(model)
-    save_processor(model, "main", output)
-    processor.tokenizer.save_pretrained(output)
+    tokenizer = processor.tokenizer
+    expected = qwen3_5_think_training_chat_template
+    path = tmp_path / "custom.jinja"
+    if explicit:
+        expected = qwen3_5_nothink_training_chat_template
+        path.write_text(expected)
+    config = SFTConfig(
+        output_dir=str(output),
+        use_cpu=True,
+        report_to="none",
+        bf16=False,
+        assistant_only_loss=True,
+        chat_template_path=str(path) if explicit else None,
+    )
+    apply_training_template(tokenizer, config)
+    messages = [
+        {"role": "user", "content": "Say hello."},
+        {"role": "assistant", "content": "Hello!"},
+    ]
+    data = Dataset.from_dict({"messages": [messages]})
+    trainer = SFTTrainer(
+        model=GPT2LMHeadModel(GPT2Config(vocab_size=len(tokenizer), n_embd=8, n_head=1, n_layer=1)),
+        args=config,
+        processing_class=tokenizer,
+        train_dataset=data,
+    )
+    active = trainer.processing_class
+    assert active.chat_template == expected
+    assert trainer.chat_template is None  # No transient preprocessing override needed.
+    assert has_generation_markers(expected)
+    assert is_chat_template_prefix_preserving(active)
+    assert is_chat_template_stop_token_trained(active)
+    assert "does not include the assistant turn" not in caplog.text
+    batch = trainer.data_collator([trainer.train_dataset[0]])
+    supervised = batch["labels"][0]
+    text = active.decode(supervised[supervised != -100])
+    assert "Hello!" in text and "Say hello." not in text
+    with torch.no_grad():
+        assert torch.isfinite(trainer.compute_loss(trainer.model, batch))
+
+    save_processor(model, "main", output, active.chat_template)
     saved = AutoProcessor.from_pretrained(output)
+    assert saved.chat_template == saved.tokenizer.chat_template == expected
+    trainer.save_model()
+    saved = AutoProcessor.from_pretrained(output)
+    assert saved.chat_template == saved.tokenizer.chat_template == expected
     assert isinstance(saved, Qwen3VLProcessor)
     assert isinstance(saved.image_processor, Qwen2VLImageProcessor)
     assert isinstance(saved.video_processor, Qwen3VLVideoProcessor)
@@ -201,7 +283,10 @@ def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
         sys, "argv", [*sys.argv, "--model-revision", "my-pin", "--config", str(path)]
     )
     config = SimpleNamespace(
-        model_init_kwargs={"revision": "old"}, output_dir="output", push_to_hub=publish
+        model_init_kwargs={"revision": "old"},
+        output_dir="output",
+        push_to_hub=publish,
+        chat_template_path="custom.jinja",
     )
     monkeypatch.setattr(sft, "load_config", Mock(return_value=config))
     monkeypatch.setattr(sft, "load_dataset", Mock())
@@ -210,9 +295,10 @@ def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
     save = Mock()
     monkeypatch.setattr(sft, "save_processor", save)
     trainer = Mock()
+    trainer.processing_class.chat_template = "custom"
     trainer.accelerator.state.fsdp_plugin.fsdp_version = 2
     trainer.train.side_effect = lambda: save.assert_called_once_with(
-        "alice/custom", "my-pin", "output"
+        "alice/custom", "my-pin", "output", "custom"
     )
     monkeypatch.setattr(sft, "SFTTrainer", Mock(return_value=trainer))
     sft.main()
@@ -220,7 +306,7 @@ def test_custom_revision_and_single_save(monkeypatch, publish, tmp_path):
     assert not sft.SFTTrainer.call_args.kwargs["callbacks"]
     assert config.model_init_kwargs["revision"] == "my-pin"
     tokenizer.from_pretrained.assert_called_once_with("alice/custom", revision="my-pin")
-    save.assert_called_once_with("alice/custom", "my-pin", "output")
+    save.assert_called_once_with("alice/custom", "my-pin", "output", "custom")
     trainer.train.assert_called_once_with()
     assert trainer.save_model.call_count == int(not publish)
     assert trainer.push_to_hub.call_count == int(publish)

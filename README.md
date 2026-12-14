@@ -68,7 +68,7 @@ The [SmolSwarm-9B SFT recipe](recipes/SmolSwarm-9B/sft/config_sft.yaml) trains f
 
 Kernel selection can restore Transformers’ RMSNorm implementation after Liger patches it. The locked `kernels` package loads Transformers’ FLA and causal-conv1d training kernels from the Hub. The package lock pins the loader. Kernel code resolves at startup from the FLA v3 and Mamba-SSM v7 branches. Rank zero logs the loaded Hub repositories and commit revisions. Training stops before the first GPU step if either kernel is missing on any of the 24 linear attention layers. To use another compatible model, pass both `--model` and `--model-revision` to the launcher.
 
-The Job saves one final model with its tokenizer and vision processors. There are no intermediate recovery checkpoints. FSDP2 can gather fp32 parameters even with bf16 compute, so allow about 36 GB for the final weights plus space for the model cache and training data.
+The Job saves one final model with its tokenizer and vision processors. Training and the saved checkpoint use TRL’s prefix-preserving chat template unless you set `chat_template_path` in the SFT config. There are no intermediate recovery checkpoints. FSDP2 can gather fp32 parameters even with bf16 compute, so allow about 36 GB for the final weights plus space for the model cache and training data.
 
 Trackio publishes training metrics to the public `${HF_NAMESPACE}/smol-swarms-experiments` Space. The supervised recipe uses `project: sft`. The [AGRPO recipe](recipes/SmolSwarm-9B/rl/README.md) reserves `project: rl` on the same Space.
 

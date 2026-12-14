@@ -10,6 +10,7 @@ from kernels import Mode, get_kernelized_layers, get_loaded_kernels
 from transformers import AutoProcessor, AutoTokenizer, TrainerCallback
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
 from trl import SFTConfig, SFTTrainer
+from trl.chat_template_utils import get_training_chat_template
 
 from smol_swarm import BENCHMARKS, ROOT, namespace
 
@@ -57,9 +58,23 @@ class CheckKernels(TrainerCallback):
             )
 
 
-def save_processor(model, revision, output_dir):
-    """Include both vision preprocessors while keeping TRL's text-only tokenizer."""
+def apply_training_template(tokenizer, config):
+    """Keep the prefix-preserving template active beyond TRL dataset preprocessing."""
+    if config.chat_template_path is not None:
+        return  # SFTTrainer resolves the user's local Jinja file or Hub template.
+    template = get_training_chat_template(tokenizer, require_prefix_preservation=True)
+    if template is not None:
+        tokenizer.chat_template = template
+        if config.process_index == 0:
+            print("Applied TRL's prefix-preserving training chat template", flush=True)
+
+
+def save_processor(model, revision, output_dir, chat_template):
+    """Save the trainer's active template alongside the original vision preprocessors."""
     processor = AutoProcessor.from_pretrained(model, revision=revision)
+    processor.chat_template = chat_template
+    if getattr(processor, "tokenizer", None) is not None:
+        processor.tokenizer.chat_template = chat_template
     processor.save_pretrained(output_dir)
 
 
@@ -91,6 +106,7 @@ def main():
         split="train",
     )
     tokenizer = AutoTokenizer.from_pretrained(args.model, revision=revision)
+    apply_training_template(tokenizer, config)
     trainer = SFTTrainer(
         model=args.model,
         args=config,
@@ -102,7 +118,9 @@ def main():
     if not plugin or plugin.fsdp_version != 2 or not plugin.activation_checkpointing:
         raise RuntimeError("Expected FSDP2 with activation checkpointing")
     if trainer.is_world_process_zero():
-        save_processor(args.model, revision, config.output_dir)
+        save_processor(
+            args.model, revision, config.output_dir, trainer.processing_class.chat_template
+        )
     trainer.accelerator.wait_for_everyone()
     trainer.train()
     if config.push_to_hub:
