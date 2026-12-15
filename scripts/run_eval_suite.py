@@ -5,6 +5,8 @@ import logging
 from copy import deepcopy
 from pathlib import Path
 
+from huggingface_hub import HfApi
+from huggingface_hub.errors import RepositoryNotFoundError
 from legion.harbor.spec import substitute
 from legion.models import load_spec_yaml
 from legion.sweep import _match_cell_tokens, _team_token_budgets
@@ -127,7 +129,7 @@ def main():
     parser.add_argument("--benchmarks", type=Path, default=MANIFEST)
     parser.add_argument("--benchmark", help="One benchmark key from the manifest")
     parser.add_argument("--label", choices=["base", "sft"], default="base")
-    parser.add_argument("--model", help="Hub model ID, required for SFT")
+    parser.add_argument("--model", help="Override the base or SFT Hub model ID")
     parser.add_argument("--revision", help="Model revision, required for a custom model")
     parser.add_argument("--limit", type=int, help="First N tasks per benchmark")
     parser.add_argument("--output", type=Path, default=Path("exports"))
@@ -135,6 +137,7 @@ def main():
     parser.add_argument(
         "--dry-run", action="store_true", help="Validate one offline example per arm"
     )
+    parser.add_argument("--namespace", help="Hub account or organization for artifacts")
     args = parser.parse_args()
     try:
         benchmarks = manifest(args.benchmarks)["benchmarks"]
@@ -142,11 +145,21 @@ def main():
         parser.error(str(error))
     if args.benchmark and args.benchmark not in benchmarks:
         parser.error(f"Choose --benchmark from {', '.join(benchmarks)}")
-    if (args.label == "sft" and not args.model) or bool(args.model) != bool(args.revision):
-        parser.error("Supply --model and --revision for SFT or a custom model")
+    if bool(args.model) != bool(args.revision):
+        parser.error("Supply --model and --revision together for a custom model")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
-    owner = namespace(args.dry_run)
+    owner = args.namespace or namespace(args.dry_run)
+    if args.label == "sft" and not args.model:
+        args.model = f"{owner}/SmolSwarm-9B-SFT"
+        # Pin one checkpoint across every arm and benchmark in this run.
+        try:
+            args.revision = "main" if args.dry_run else HfApi().model_info(args.model).sha
+        except RepositoryNotFoundError:  # Includes GatedRepoError.
+            parser.error(
+                f"Cannot access {args.model}. Train and publish it first, check your access "
+                "and --namespace, or specify --model and --revision."
+            )
     for name in [args.benchmark] if args.benchmark else benchmarks:
         evaluate(args, name, owner)
 

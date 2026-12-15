@@ -3,7 +3,17 @@ message: "Please cite this software if you use SmolSwarm."
 type: software
 title: "SmolSwarm"
 authors:
-  - name: "Hugging Face"
+  - given-names: Loubna
+    family-names: Ben Allal
+  - given-names: Lewis
+    family-names: Tunstall
+  - given-names: Edward
+    family-names: Beeching
+  - given-names: Carlos Miguel
+    family-names: Patiño
+  - given-names: Leandro
+    name-particle: von
+    family-names: Werra
 version: "0.1.0"
 license: Apache-2.0
 repository-code: "https://github.com/huggingface/smol-swarm"

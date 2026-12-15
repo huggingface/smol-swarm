@@ -6,28 +6,31 @@ Keep training prompts separate from your pinned evaluation tasks. The commands b
 
 ## Deploy a controller
 
-Run from the repository root after `uv sync --locked`. Set secrets in your environment using your secret manager.
+Run from the repository root after `uv sync --locked` and `hf auth login`. Use your secret manager for the separate agent and judge credentials.
 
-- `HF_TOKEN` needs permission to run Jobs and Sandboxes and manage your repositories, Spaces and Buckets.
+- Your logged-in account needs permission to run Jobs and Sandboxes and manage your repositories, Spaces and Buckets.
 - `HF_INFERENCE_TOKEN` should be a separate, limited token able to access the model Job's proxy. Agents receive this token.
-- For structured AoPS tasks, set the [HF Router judge variables](../evaluation/README.md#aops-structured-judge) before deploying. Use a dedicated token with only Inference Providers access for `JUDGE_API_KEY`. For training and SmallMath alone, omit the three judge flags.
-- Use an existing access-controlled runtime bucket for Legion's controller database and raw sessions, which can include credentials. The default is the HF Jobs staging bucket `${HF_NAMESPACE}/jobs-artifacts`. If you have no staging bucket yet, set `LEGION_STATE_BUCKET` to the full ID of a restricted bucket you control. The setup checks its visibility before deployment.
+- For structured AoPS tasks, set the [HF Router judge variables](../evaluation/README.md#aops-structured-judge) before deploying. Use a dedicated token with only Inference Providers access for `JUDGE_API_KEY`. Add `--secret JUDGE_API_KEY --secret JUDGE_BASE_URL --secret JUDGE_MODEL` to the deployment command for AoPS.
+- Use an existing access-controlled runtime bucket for Legion's controller database and raw sessions, which can include credentials. The default is the HF Jobs staging bucket `<namespace>/jobs-artifacts`. If you have no staging bucket yet, set `LEGION_STATE_BUCKET` to the full ID of a restricted bucket you control. The setup checks its visibility before deployment.
+
+Generation and evaluation must use the same namespace as the deployed controller. For an organization, run `export HF_NAMESPACE=my-org` before deployment and keep it set for both commands. If you prefer `--namespace my-org`, set `owner=my-org` in place of the lookup below.
 
 ```bash
 set -e
 source .venv/bin/activate
-export HF_NAMESPACE="${HF_NAMESPACE:-$(python -c 'from huggingface_hub import whoami; print(whoami()["name"])')}"
+owner=$(python -c 'from smol_swarm import namespace; print(namespace())')
 export LEGION_TOKEN="$(openssl rand -hex 24)"
-LEGION_STATE_BUCKET=$(python -c 'from smol_swarm.jobs import runtime_bucket; import os; print(runtime_bucket(os.environ["HF_NAMESPACE"]))')
+LEGION_STATE_BUCKET=$(python -c 'from smol_swarm.jobs import runtime_bucket; import sys; print(runtime_bucket(sys.argv[1]))' "$owner")
 export LEGION_STATE_BUCKET
-python -c 'import os; from huggingface_hub import create_bucket; create_bucket(os.environ["HF_NAMESPACE"] + "/legion", visibility="public", exist_ok=True)'
+python -c 'import sys; from huggingface_hub import create_bucket; create_bucket(sys.argv[1], visibility="public", exist_ok=True)' "$owner/legion"
 git clone https://github.com/huggingface/legion.git runs/legion
 git -C runs/legion checkout --detach e232b7eee4de9c858996434170a9b838b2e5a8a2
-export LEGION_WHEEL_URL="$(runs/legion/scripts/publish-wheel.sh "hf://buckets/$HF_NAMESPACE/legion/dist")"
+export LEGION_WHEEL_URL="$(runs/legion/scripts/publish-wheel.sh "hf://buckets/$owner/legion/dist")"
 group="smol-$(openssl rand -hex 6)"
-runs/legion/scripts/deploy-job.sh "$LEGION_WHEEL_URL" --group "$group" --namespace "$HF_NAMESPACE" \
+HF_TOKEN="$(python -c 'from huggingface_hub import get_token; print(get_token() or "")')" \
+  runs/legion/scripts/deploy-job.sh "$LEGION_WHEEL_URL" --group "$group" --namespace "$owner" \
   --state-url "hf://buckets/$LEGION_STATE_BUCKET/controller/$group" \
-  --secret HF_INFERENCE_TOKEN --secret JUDGE_API_KEY --secret JUDGE_BASE_URL --secret JUDGE_MODEL
+  --secret HF_INFERENCE_TOKEN
 ```
 
 **Use one controller per simultaneous run.** Legion reserves role names such as `agent` across a controller. Sequential cells can reuse it. For concurrent runs, deploy in separate shells with distinct groups, state paths and tokens. Export each printed `LEGION_URL` in its own shell and retain the corresponding `LEGION_TOKEN` securely. The runner locks the controller locally through teardown and refuses a controller with registered swarms. Launches on different hosts need separate controllers even when both appear idle.
@@ -47,12 +50,12 @@ uv run python data/generate/run.py --team runs/team.yaml --tasks tasks.txt --dry
 uv run python data/generate/run.py --team runs/team.yaml --tasks tasks.txt
 uv run python data/grade.py runs/traces --output runs/graded.jsonl
 uv run python data/filter/clean_collab.py runs/graded.jsonl --output runs/clean.jsonl \
-  --model "$MODEL" --model-revision "${REVISION:-main}"
+  --model Qwen/Qwen3.5-9B --model-revision main
 uv run python data/to_messages.py runs/clean.jsonl --output runs/chat.jsonl \
   --push --dataset my-swarm-sft --config verified
 ```
 
-Set `MODEL` to your training tokenizer's Hub model ID. Set `REVISION` if training uses a revision other than `main`. Match `--max-length` to your training recipe. Use a fresh run directory for each configuration. The conversion step supports text trajectories from Pi and a TRL-compatible chat template with assistant masks.
+Set `--model` and `--model-revision` to match your training tokenizer. Match `--max-length` to your training recipe. Use a fresh run directory for each configuration. The conversion step supports text trajectories from Pi and a TRL-compatible chat template with assistant masks.
 
 ### SmolSwarm-9B answer-file example
 
@@ -66,13 +69,13 @@ Start with the [quickstart commands](../README.md#1-generate-training-conversati
 
 ### Exports and recovery
 
-By default the runner publishes redacted Harbor exports to `hf://buckets/${HF_NAMESPACE}/smol-swarm-traces/exports/<task-revision>/<task>` and saves a copy in `runs/traces/<task>`. New trace and evaluation buckets are public. They include `cell.json` with the team configuration and turn limit. Use secret names only and keep credentials out of your YAML and prompts. Existing repositories and buckets retain their visibility. Generation retains every export with a Trial for each agent, so healthy teammates remain available for grading after a timeout. A failed sync leaves the validated export on disk for another upload. Generation continues after individual failures and reports failed task IDs at exit. Rerun with the same problems and output directory to skip tasks with a local `cell.json` or previously exported `index.jsonl`. Pick a fresh directory when changing the input data. To restore an export, use `hf buckets sync` with its printed bucket prefix and a fresh local directory.
+By default the runner publishes redacted Harbor exports to `hf://buckets/<namespace>/smol-swarm-traces/exports/<task-revision>/<task>` and saves a copy in `runs/traces/<task>`. New trace and evaluation buckets are public. They include `cell.json` with the team configuration and turn limit. Use secret names only and keep credentials out of your YAML and prompts. Existing repositories and buckets retain their visibility. Generation retains every export with a Trial for each agent, so healthy teammates remain available for grading after a timeout. A failed sync leaves the validated export on disk for another upload. Generation continues after individual failures and reports failed task IDs at exit. Rerun with the same problems and output directory to skip tasks with a local `cell.json` or previously exported `index.jsonl`. Pick a fresh directory when changing the input data. To restore an export, use `hf buckets sync` with its printed bucket prefix and a fresh local directory.
 
 ## Grade and filter
 
 1. `grade.py` reads each export's `index.jsonl` and latest ATIF trajectory per agent. By default `--grader harbor` accepts a finite verifier reward of at least 1. Use a positive `--min-reward` for partial credit. Trials without a finite reward count as incorrect. Tasks that produce code or files need no separate answer string. Team correctness follows the selector, with strict majority as fallback.
 2. `filter/clean_collab.py` rejects failed Trials, missing problems or answers in answer mode, malformed messages or tool pairs, missing dialogue, unfinished user turns, redacted content and three repeated assistant responses. A Trial fails on an agent exception or an unsuccessful agent outcome. A teammate’s failure alone leaves the Trial eligible. The relaxed collaboration rule keeps a correct agent with at least one successful board read, post or wait through Bash, even if the team answer was wrong. Use `--allow-no-board` for teams with other collaboration tools. The filter uses the same prefix-preserving TRL template resolution as SFT, requires a nonempty assistant mask and defaults to at most 131,072 templated tokens.
-3. `to_messages.py` pairs tool calls and responses by ID. The training split contains `messages` and `tools`. Conversion and filtering use the same system prompt, tool schemas and tokenizer training template. Empty splits stop before publication. Use `--push` with `--dataset NAME --config CONFIG` to publish a public dataset under `HF_NAMESPACE`. The defaults are `smol-swarm-sft` and `clean_relaxed_collab`. Inspect samples and data rights before uploading.
+3. `to_messages.py` pairs tool calls and responses by ID. The training split contains `messages` and `tools`. Conversion and filtering use the same system prompt, tool schemas and tokenizer training template. Empty splits stop before publication. Use `--push` with `--dataset NAME --config CONFIG` to publish a public dataset under your account. Use `--namespace my-org` or `HF_NAMESPACE` to publish under an organization. The defaults are `smol-swarm-sft` and `clean_relaxed_collab`. Inspect samples and data rights before uploading.
 
 ### Reference answers
 

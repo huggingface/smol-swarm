@@ -236,7 +236,8 @@ def test_conversation_roundtrip(tmp_path, trace):
     assert dataset[0] == training_example(trace)
 
 
-def test_dataset_defaults(monkeypatch, tmp_path, trace):
+@pytest.mark.parametrize("options,owner", [([], "alice"), (["--namespace", "org"], "org")])
+def test_dataset_defaults(monkeypatch, tmp_path, trace, options, owner):
     monkeypatch.setenv("HF_NAMESPACE", "alice")
     api = Mock()
     api.upload_folder.return_value.oid = "d" * 40
@@ -244,10 +245,10 @@ def test_dataset_defaults(monkeypatch, tmp_path, trace):
     monkeypatch.setattr(run, "run_cell", Mock())
     problems = tmp_path / "problems.jsonl"
     write_rows(problems, [PROBLEM])
-    monkeypatch.setattr(sys, "argv", ["run.py", "--problems", str(problems)])
+    monkeypatch.setattr(sys, "argv", ["run.py", "--problems", str(problems), *options])
     run.main()
     api.create_repo.assert_called_once_with(
-        "alice/smol-swarm-tasks", repo_type="dataset", private=False, exist_ok=True
+        f"{owner}/smol-swarm-tasks", repo_type="dataset", private=False, exist_ok=True
     )
     source = tmp_path / "input.jsonl"
     write_rows(source, [trace])
@@ -256,11 +257,18 @@ def test_dataset_defaults(monkeypatch, tmp_path, trace):
     monkeypatch.setattr(
         sys,
         "argv",
-        ["to_messages.py", str(source), "--output", str(tmp_path / "messages.jsonl"), "--push"],
+        [
+            "to_messages.py",
+            str(source),
+            "--output",
+            str(tmp_path / "messages.jsonl"),
+            "--push",
+            *options,
+        ],
     )
     to_messages.main()
     dataset.push_to_hub.assert_called_once_with(
-        "alice/smol-swarm-sft", config_name="clean_relaxed_collab", split="train", private=False
+        f"{owner}/smol-swarm-sft", config_name="clean_relaxed_collab", split="train", private=False
     )
 
 

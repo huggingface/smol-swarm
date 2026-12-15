@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from huggingface_hub.errors import BucketNotFoundError
+from huggingface_hub.errors import BucketNotFoundError, GatedRepoError, RepositoryNotFoundError
 from legion import evidence
 from legion.harbor.spec import substitute
 from legion.models import load_spec_yaml
@@ -208,11 +208,60 @@ def test_release_on_error(monkeypatch, team, tmp_path, hub, caplog):
 
 def test_namespace(monkeypatch):
     monkeypatch.delenv("HF_NAMESPACE", raising=False)
-    monkeypatch.setattr("huggingface_hub.whoami", lambda: {"name": "alice"})
+    whoami = Mock(return_value={"name": "alice"})
+    monkeypatch.setattr("huggingface_hub.HfApi.whoami", whoami)
     assert smol_swarm.namespace(True) == "your-username"
     assert smol_swarm.namespace() == "alice"
     monkeypatch.setenv("HF_NAMESPACE", "me")
     assert smol_swarm.namespace() == "me"
+    whoami.assert_called_once_with()
+
+
+def test_sft_checkpoint(monkeypatch, capsys):
+    import sys
+
+    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    lookup = Mock(return_value=SimpleNamespace(sha="a" * 40))
+    monkeypatch.setattr(suite.HfApi, "model_info", lookup)
+    options = ["run_eval_suite.py", "--label", "sft", "--namespace", "org"]
+    monkeypatch.setattr(sys, "argv", [*options, "--dry-run"])
+    suite.main()
+    preview = capsys.readouterr().out
+    assert "org/SmolSwarm-9B-SFT@main" in preview
+    assert "hf://buckets/org/smol-swarm-evals/smallmath/sft" in preview
+    lookup.assert_not_called()
+
+    evaluate = Mock()
+    monkeypatch.setattr(suite, "evaluate", evaluate)
+    monkeypatch.setattr(sys, "argv", options)
+    suite.main()
+    lookup.assert_called_once_with("org/SmolSwarm-9B-SFT")
+    assert evaluate.call_count == 2
+    for call in evaluate.call_args_list:
+        args, _, owner = call.args
+        assert owner == "org" and args.model == "org/SmolSwarm-9B-SFT"
+        assert args.revision == "a" * 40
+
+    monkeypatch.setattr(sys, "argv", [*options, "--model", "bob/x", "--revision", "v1"])
+    suite.main()
+    assert lookup.call_count == 1
+    args = evaluate.call_args.args[0]
+    assert args.model == "bob/x" and args.revision == "v1"
+
+
+@pytest.mark.parametrize("error", [RepositoryNotFoundError, GatedRepoError])
+def test_inaccessible_sft_checkpoint(monkeypatch, capsys, error):
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["run_eval_suite.py", "--label", "sft", "--namespace", "org"])
+    lookup = Mock(side_effect=error("inaccessible", response=Mock(headers={})))
+    monkeypatch.setattr(suite.HfApi, "model_info", lookup)
+    with pytest.raises(SystemExit) as exc:
+        suite.main()
+    assert exc.value.code == 2
+    message = capsys.readouterr().err
+    assert "Cannot access org/SmolSwarm-9B-SFT" in message
+    assert "--namespace" in message and "--model and --revision" in message
 
 
 def test_both_figures(tmp_path):

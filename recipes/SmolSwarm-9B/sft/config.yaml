@@ -1,9 +1,8 @@
-# Only SFTConfig fields here. Model and dataset IDs are CLI arguments.
+model_name_or_path: Qwen/Qwen3.5-9B
 model_init_kwargs:
   revision: main
   dtype: bfloat16
-  # Portable across H200 and RTX PRO 6000. See README.md for the optional SM90–SM100 kernel.
-  attn_implementation: sdpa
+  attn_implementation: kernels-community/flash-attn4
   use_kernels: true
 dataset_num_proc: 32
 eos_token: <|im_end|>
@@ -17,7 +16,6 @@ per_device_train_batch_size: 1
 gradient_accumulation_steps: 4
 # Checkpoint activations once, via the FSDP2 plugin.
 activation_checkpointing: false
-use_liger_kernel: true
 optim: adamw_torch
 learning_rate: 1.0e-05
 lr_scheduler_type: cosine
