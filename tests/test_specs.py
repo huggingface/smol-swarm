@@ -83,7 +83,8 @@ def test_accelerate_and_sft(monkeypatch, tmp_path):
     assert env["FSDP_ACTIVATION_CHECKPOINTING"] == env["FSDP_RESHARD_AFTER_FORWARD"] == "true"
     assert getattr(modeling_qwen3_5, env["FSDP_TRANSFORMER_CLS_TO_WRAP"])
     recipe = yaml.safe_load(RECIPE.read_text())
-    assert set(recipe) <= {f.name for f in fields(SFTConfig)}
+    assert recipe["model_name_or_path"] == "Qwen/Qwen3.5-9B"
+    assert set(recipe) - {"model_name_or_path"} <= {f.name for f in fields(SFTConfig)}
     assert recipe["bf16"] and recipe["push_to_hub"]
     assert recipe["model_init_kwargs"]["revision"] == BENCHMARKS["revision"]
     # Instantiate on CPU without Hub writes or a distributed process group.
@@ -91,7 +92,8 @@ def test_accelerate_and_sft(monkeypatch, tmp_path):
     recipe.update(use_cpu=True, push_to_hub=False)
     copy = tmp_path / "test.yaml"
     copy.write_text(yaml.safe_dump(recipe))
-    train = load_config(copy, "alice")
+    model, train = load_config(copy, "alice")
+    assert model == recipe["model_name_or_path"]
     assert train.hub_model_id == "alice/SmolSwarm-9B-SFT"
     assert train.hub_private_repo is False
     assert train.project == "sft"
@@ -105,11 +107,12 @@ def test_accelerate_and_sft(monkeypatch, tmp_path):
     kwargs = tracker.init.call_args.kwargs
     assert kwargs["space_id"] == train.trackio_space_id
     assert kwargs["project"] == "sft" and kwargs["private"] is False
-    assert train.model_init_kwargs["attn_implementation"] == "sdpa"
+    assert train.model_init_kwargs["attn_implementation"] == "kernels-community/flash-attn4"
     assert train.model_init_kwargs["use_kernels"] is True
     assert "use_cache" not in train.model_init_kwargs
     assert train.save_strategy == "no" and train.hub_strategy == "end"
-    assert train.use_liger_kernel and train.assistant_only_loss and not train.packing
+    assert not train.use_liger_kernel and train.loss_type == "nll"
+    assert train.assistant_only_loss and not train.packing
     assert not train.activation_checkpointing and not train.gradient_checkpointing
     assert train.num_train_epochs == 3 and train.seed == 42 and train.max_length == 131072
     assert train.learning_rate == 1e-5 and train.lr_scheduler_type == "cosine"
@@ -128,6 +131,12 @@ def test_launcher_trackio(monkeypatch):
     assert "--namespace alice" in output
     assert "--env TRACKIO_SPACE_ID=alice/smol-swarms-experiments" in output
     assert "--label project=sft" in output
+    assert "--model" not in output
+    output = subprocess.check_output(
+        [ROOT / "recipes/launch_sft.sh", "--dry-run", "--namespace", "org"], text=True
+    )
+    assert "--namespace org" in output and "--env HF_NAMESPACE=org" in output
+    assert "--env TRACKIO_SPACE_ID=org/smol-swarms-experiments" in output
 
 
 @pytest.mark.parametrize("rank", [0, 1])
@@ -278,8 +287,8 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
 
     from scripts import sft
 
-    monkeypatch.setenv("WORLD_SIZE", "8")
     monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr(sft, "load_config", Mock(return_value=("alice/base", None)))
     monkeypatch.setattr(sys, "argv", ["sft.py", "--model", "alice/custom"])
     with pytest.raises(SystemExit):
         sft.main()
@@ -304,7 +313,7 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
         chat_template_path="custom.jinja",
         main_process_first=Mock(return_value=nullcontext()),
     )
-    monkeypatch.setattr(sft, "load_config", Mock(return_value=config))
+    monkeypatch.setattr(sft, "load_config", Mock(return_value=("alice/base", config)))
     monkeypatch.setattr(sft, "load_dataset", Mock())
     tokenizer = Mock()
     monkeypatch.setattr(sft, "AutoTokenizer", tokenizer)
@@ -315,10 +324,12 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
     trainer = events.trainer
     trainer.is_world_process_zero.return_value = main_rank
     trainer.processing_class.chat_template = "custom"
+    trainer.accelerator.num_processes = 8
     trainer.accelerator.state.fsdp_plugin.fsdp_version = 2
     monkeypatch.setattr(sft, "SFTTrainer", Mock(return_value=trainer))
     sft.main()
     sft.load_config.assert_called_once_with(path, "alice")
+    assert sft.SFTTrainer.call_args.kwargs["model"] == "alice/custom"
     assert not sft.SFTTrainer.call_args.kwargs["callbacks"]
     assert config.model_init_kwargs["revision"] == "my-pin"
     assert config.chat_template_path == "staged.jinja"
@@ -338,6 +349,35 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
         expected.append(call.torch.cuda.synchronize())
     expected.append(call.trainer.accelerator.wait_for_everyone())
     assert events.mock_calls == expected
+
+
+def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path):
+    import sys
+
+    from scripts import sft
+
+    values = yaml.safe_load(RECIPE.read_text())
+    values.update(model_name_or_path="org/model", use_cpu=True, push_to_hub=False, report_to=[])
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(values))
+    monkeypatch.setattr(sys, "argv", ["sft.py", "--config", str(path), "--namespace", "org"])
+    monkeypatch.setattr(sft, "load_dataset", Mock())
+    monkeypatch.setattr(sft, "AutoTokenizer", Mock())
+    monkeypatch.setattr(sft, "apply_training_template", Mock())
+    monkeypatch.setattr(sft, "save_processor", Mock())
+    trainer = Mock()
+    trainer.accelerator.num_processes = 1
+    trainer.accelerator.state = SimpleNamespace()
+    monkeypatch.setattr(sft, "SFTTrainer", Mock(return_value=trainer))
+    sft.main()
+    assert sft.load_dataset.call_args.args[0] == "org/smol-swarm-sft"
+    sft.AutoTokenizer.from_pretrained.assert_called_once_with("org/model", revision="main")
+    assert sft.SFTTrainer.call_args.kwargs["model"] == "org/model"
+    assert sft.save_processor.call_args.args[0] == "org/model"
+    trainer.train.assert_called_once()
+    trainer.accelerator.num_processes = 2
+    with pytest.raises(RuntimeError, match="Expected FSDP2"):
+        sft.main()
 
 
 def test_custom_launcher_paths(tmp_path, monkeypatch):

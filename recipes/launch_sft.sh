@@ -8,7 +8,9 @@ args=()
 while (($#)); do
   case "$1" in
     --dry-run) dry=true ;;
-    --help|-h) echo "Usage: $0 [--dry-run] [--config YAML] [--chat-template JINJA] [--accelerate-config YAML] [sft.py arguments]"; exit 0 ;;
+    --help|-h) echo "Usage: $0 [--dry-run] [--namespace OWNER] [--config YAML] [--chat-template JINJA] [--accelerate-config YAML] [sft.py arguments]"; exit 0 ;;
+    --namespace) HF_NAMESPACE=${2:?Missing Hub namespace}; shift ;;
+    --namespace=*) HF_NAMESPACE=${1#*=} ;;
     --config) config=${2:?Missing SFT config path}; shift ;;
     --config=*) config=${1#*=} ;;
     --chat-template) template=${2:?Missing chat template path}; shift ;;
@@ -44,7 +46,7 @@ if [[ -z "${HF_NAMESPACE:-}" ]]; then
   if "$dry"; then
     HF_NAMESPACE=your-username
   else
-    HF_NAMESPACE=$(python -c 'from huggingface_hub import whoami; print(whoami()["name"])')
+    HF_NAMESPACE=$(python -c 'from smol_swarm import namespace; print(namespace())')
   fi
 fi
 job+=(--namespace "$HF_NAMESPACE" --env "HF_NAMESPACE=$HF_NAMESPACE"
@@ -63,6 +65,5 @@ if "$dry"; then
   printf '%q ' "${job[@]}"
   printf '\n'
 else
-  : "${HF_TOKEN:?Set HF_TOKEN in the environment}"
   "${job[@]}"
 fi

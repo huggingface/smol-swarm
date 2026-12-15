@@ -32,8 +32,11 @@ def main():
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--push", action="store_true")
-    parser.add_argument("--dataset", default="smol-swarm-sft", help="Dataset name in HF_NAMESPACE")
+    parser.add_argument(
+        "--dataset", default="smol-swarm-sft", help="Dataset name without a namespace"
+    )
     parser.add_argument("--config", default="clean_relaxed_collab", help="Dataset configuration")
+    parser.add_argument("--namespace", help="Hub account or organization for artifacts")
     args = parser.parse_args()
     if "/" in args.dataset or not args.dataset.strip() or not args.config.strip():
         parser.error("Supply a dataset name without a namespace and a nonempty config")
@@ -44,7 +47,7 @@ def main():
         )
     if args.push:
         training_dataset(args.output).push_to_hub(
-            f"{namespace()}/{args.dataset}",
+            f"{args.namespace or namespace()}/{args.dataset}",
             config_name=args.config,
             split="train",
             private=False,

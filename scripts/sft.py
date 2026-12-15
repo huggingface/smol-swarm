@@ -1,8 +1,7 @@
-"""Fine-tune the text policy under Accelerate FSDP2 and publish the model and Trackio metrics."""
+"""Fine-tune the text policy on one GPU or under Accelerate FSDP2."""
 
 import argparse
 import json
-import os
 from pathlib import Path
 
 import torch
@@ -13,18 +12,20 @@ from transformers import AutoProcessor, AutoTokenizer, TrainerCallback
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
 from trl import SFTConfig, SFTTrainer
 
-from smol_swarm import BENCHMARKS, ROOT, namespace
+from smol_swarm import ROOT, namespace
 from smol_swarm.templates import set_training_template
 
-RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config_sft.yaml"
+RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config.yaml"
 
 
 def load_config(path, owner):
     values = yaml.safe_load(path.read_text())
+    # model_name_or_path belongs to TRL's ModelConfig, not SFTConfig.
+    model = values.pop("model_name_or_path", None)
     for field in ("hub_model_id", "trackio_space_id"):
         if values.get(field):
             values[field] = values[field].replace("${HF_NAMESPACE}", owner)
-    return SFTConfig(**values)
+    return model, SFTConfig(**values)
 
 
 class CheckKernels(TrainerCallback):
@@ -101,13 +102,18 @@ def main():
     parser.add_argument("--dataset", help="Default to the caller's smol-swarm-sft dataset")
     parser.add_argument("--dataset-config", default="clean_relaxed_collab")
     parser.add_argument("--dataset-revision", default="main")
-    parser.add_argument("--model", default=BENCHMARKS["model"])
+    parser.add_argument("--namespace", help="Hub account or organization for artifacts")
+    parser.add_argument("--model", help="Override model_name_or_path in the recipe")
     parser.add_argument("--model-revision", help="Required when changing the base model")
     args = parser.parse_args()
-    if args.model != BENCHMARKS["model"] and not args.model_revision:
-        parser.error("Supply --model-revision for a custom --model")
-    owner = namespace()
-    config = load_config(args.config, owner)
+    owner = args.namespace or namespace()
+    model, config = load_config(args.config, owner)
+    if args.model:
+        if args.model != model and not args.model_revision:
+            parser.error("Supply --model-revision for a custom --model")
+        model = args.model
+    if not model:
+        parser.error("Supply model_name_or_path in the recipe or use --model and --model-revision")
     if args.chat_template:
         config.chat_template_path = args.chat_template
     config.model_init_kwargs = config.model_init_kwargs or {}
@@ -116,8 +122,6 @@ def main():
     revision = config.model_init_kwargs.get("revision")
     if not revision:
         parser.error("Supply --model-revision or model_init_kwargs.revision")
-    if int(os.environ.get("WORLD_SIZE", "1")) < 2:
-        parser.error("Use recipes/launch_sft.sh for distributed FSDP2 training")
     data = load_dataset(
         args.dataset or f"{owner}/smol-swarm-sft",
         args.dataset_config,
@@ -126,22 +130,22 @@ def main():
     )
     with config.main_process_first(desc="decode conversations"):
         data = decode_conversations(data)
-    tokenizer = AutoTokenizer.from_pretrained(args.model, revision=revision)
+    tokenizer = AutoTokenizer.from_pretrained(model, revision=revision)
     apply_training_template(tokenizer, config)
     trainer = SFTTrainer(
-        model=args.model,
+        model=model,
         args=config,
         train_dataset=data,
         processing_class=tokenizer,
         callbacks=[CheckKernels()] if config.model_init_kwargs.get("use_kernels") else [],
     )
-    plugin = trainer.accelerator.state.fsdp_plugin
-    if not plugin or plugin.fsdp_version != 2 or not plugin.activation_checkpointing:
+    plugin = getattr(trainer.accelerator.state, "fsdp_plugin", None)
+    if trainer.accelerator.num_processes > 1 and (
+        not plugin or plugin.fsdp_version != 2 or not plugin.activation_checkpointing
+    ):
         raise RuntimeError("Expected FSDP2 with activation checkpointing")
     if trainer.is_world_process_zero():
-        save_processor(
-            args.model, revision, config.output_dir, trainer.processing_class.chat_template
-        )
+        save_processor(model, revision, config.output_dir, trainer.processing_class.chat_template)
     trainer.accelerator.wait_for_everyone()
     trainer.train()
     if config.push_to_hub:

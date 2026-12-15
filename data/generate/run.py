@@ -142,12 +142,13 @@ def main():
     parser.add_argument("--revision", help="Override task.revision for existing Harbor tasks")
     parser.add_argument("--output", type=Path, default=Path("runs/traces"))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--namespace", help="Hub account or organization for artifacts")
     args = parser.parse_args()
     if not args.tasks and (args.repo or args.revision):
         parser.error("--repo and --revision require --tasks")
     if bool(args.repo) != bool(args.revision):
         parser.error("Supply --repo and --revision together")
-    owner = namespace(args.dry_run)
+    owner = args.namespace or namespace(args.dry_run)
     if args.tasks:
         tasks = task_list(args.tasks)
         repo, revision = args.repo, args.revision

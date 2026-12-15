@@ -28,7 +28,7 @@ Set top-level `model` and `revision` together to override the spec’s model and
 ```bash
 uv run python scripts/run_eval_suite.py --benchmark builds --dry-run
 uv run python scripts/run_eval_suite.py --benchmark builds --limit 1
-uv run python scripts/run_eval_suite.py --benchmark builds --label sft --model "$MODEL" --revision "$REVISION" --limit 1
+uv run python scripts/run_eval_suite.py --benchmark builds --label sft --model your-username/builds-sft --revision main --limit 1
 uv run python scripts/plot_results.py --benchmark builds --sft exports/builds/sft --output outputs/builds.png
 ```
 
@@ -60,18 +60,17 @@ In a sample of 250 structured answers requiring a judge, DeepSeek agreed with `g
 
 ### Run the suite
 
+After `hf auth login` and [controller setup](../data/README.md#deploy-a-controller), `--label sft` selects your account’s `SmolSwarm-9B-SFT` and pins its current commit for the entire run. Pass `--namespace my-org` or set `HF_NAMESPACE` to use an organization for the checkpoint and exports. Previews use `main` offline.
+
 The runner launches one swarm at a time. Each cell starts a GPU Job, so begin with `--limit 1`.
 
 ```bash
 uv run python scripts/run_eval_suite.py --dry-run
 uv run python scripts/run_eval_suite.py --benchmark smallmath --resume
-export HF_NAMESPACE="${HF_NAMESPACE:-$(uv run python -c 'from huggingface_hub import whoami; print(whoami()["name"])')}"
-model="$HF_NAMESPACE/SmolSwarm-9B-SFT"
-revision=$(uv run python -c 'import sys; from huggingface_hub import model_info; print(model_info(sys.argv[1]).sha)' "$model")
-uv run python scripts/run_eval_suite.py --benchmark smallmath --label sft --model "$model" --revision "$revision" --resume
+uv run python scripts/run_eval_suite.py --benchmark smallmath --label sft --resume
 ```
 
-Omit `--benchmark` for every dataset in the manifest. The local layout is `exports/<benchmark>/<label>/<task>/<mode>/`, mirrored by default to a public bucket under `hf://buckets/${HF_NAMESPACE}/smol-swarm-evals`. The runner checks for a Trial per agent and validates each arm before syncing the export, including `cell.json`. Only a successful upload moves the staged directory to its final local path. Missing Trials or a broken export stop the run. Resume checks the configuration and evidence, quarantines incomplete exports under `.partial-*` and retries them. After a failed sync it uploads the staged export again without rerunning the agents. Plotting skips these directories. Use a fresh output directory and archive previous bucket exports before changing checkpoints under a label.
+Omit `--benchmark` for every dataset in the manifest. The local layout is `exports/<benchmark>/<label>/<task>/<mode>/`, mirrored by default to a public bucket under `hf://buckets/<namespace>/smol-swarm-evals`. The runner checks for a Trial per agent and validates each arm before syncing the export, including `cell.json`. Only a successful upload moves the staged directory to its final local path. Missing Trials or a broken export stop the run. Resume checks the configuration and evidence, quarantines incomplete exports under `.partial-*` and retries them. After a failed sync it uploads the staged export again without rerunning the agents. Plotting skips these directories. Use a fresh output directory and archive previous bucket exports before changing checkpoints under a label.
 
 Use a dedicated controller and network group for each concurrent run. The runner holds the local lock for up to ten minutes after requesting deletion while Legion drains the swarm. If deletion takes longer, the runner preserves the export and warns. The next launch refuses a controller with any registered swarm. Check each listed name with `legion status NAME`. Wait for active work to finish. Only if you confirm that a swarm is an abandoned run you own, remove it with `legion stop NAME --delete` and wait for it to disappear before resuming.
 
@@ -92,8 +91,7 @@ Accuracy includes every task. Missing scores and unmatched serial attempts count
 
 ```bash
 uv run python scripts/plot_results.py exports/smallmath/base --title "SmallMath · Qwen3.5-9B" --output outputs/budget.png
-bucket="hf://buckets/$HF_NAMESPACE/smol-swarm-evals/smallmath"
-uv run python scripts/plot_results.py "$bucket/base" --sft "$bucket/sft" --title "SmallMath · Qwen3.5-9B and SmolSwarm-9B" --output outputs/comparison.png
+uv run python scripts/plot_results.py --benchmark smallmath --sft exports/smallmath/sft --title "SmallMath · Qwen3.5-9B and SmolSwarm-9B" --output outputs/comparison.png
 ```
 
 Each input is a single checkpoint's root of Legion `summary.json` files or a previously written CSV. Plots require aligned tasks and common replay rates. Error bars show 95% task bootstrap intervals from 2,000 resamples. The two-panel figure shows observed team and independent runs and S1, with the top axis in units of mean S1 output. The three-panel figure compares accuracy, output tokens and derived minutes. Both save their per-task data alongside the PNG.

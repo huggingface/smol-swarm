@@ -19,22 +19,30 @@ uv sync --locked
 make dry-run
 ```
 
-Writes default to the account that owns `HF_TOKEN`. Set `HF_NAMESPACE` to override it. Live runs incur charges and publish datasets (including reference answers), redacted trace and evaluation exports, model checkpoints and Trackio metrics by default. Use only inputs you can share publicly. Follow the [controller setup](data/README.md#deploy-a-controller) first. Use a small sample to check your quota and costs. A full suite runs three swarms per task per checkpoint.
+For live runs, sign in once and use the [controller setup](data/README.md#deploy-a-controller) for generation and evaluation.
+
+```bash
+source .venv/bin/activate
+hf auth login
+```
+
+Datasets, checkpoints, Trackio metrics and evaluation exports default to your Hub account. To publish under an organization, pass `--namespace my-org` to each publishing command or set `HF_NAMESPACE` once. The flag takes precedence.
+
+Live runs incur charges and publish datasets (including reference answers), redacted trace and evaluation exports, model checkpoints and Trackio metrics by default. Use only inputs you can share publicly. Use a small sample to check your quota and costs. A full suite runs three swarms per task per checkpoint.
 
 ## Use your own tasks and model
 
 - Copy the [generation team](data/generate/team.yaml). Set `task.repo` and `task.revision` to your Harbor dataset and commit. Set `model`, `inference.revision`, the serving parameters and team size. [Generate from a task list](data/README.md#generate), grade the recorded rewards and filter with the same tokenizer used for training.
-- Copy [the SFT config](recipes/SmolSwarm-9B/sft/config_sft.yaml) to `recipes/YourModel/sft/config_sft.yaml`. Set the model revision, EOS token, context length, output paths and Hub ID. Check kernel support and disable `use_kernels` or `use_liger_kernel` for unsupported models. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
+- Copy [the SFT config](recipes/SmolSwarm-9B/sft/config.yaml) to `recipes/YourModel/sft/config.yaml`. Set `model_name_or_path`, `model_init_kwargs.revision`, the EOS token, context length, output paths and Hub ID. Check kernel support and disable `use_kernels` for unsupported models. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
 - Add your held-out dataset and team spec to [benchmarks.yaml](evaluation/benchmarks.yaml). Use the [evaluation guide](evaluation/README.md) to run both checkpoints on the same tasks.
 
-Set `MODEL` to your base model ID. The example uses `main` unless you set `REVISION` to a specific Hub revision. Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). Preview the training Job from the repository root.
+Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). Replace `your-username` with the dataset owner. To override the recipe’s model for one run, pass `--model` and `--model-revision` together.
 
 ```bash
 recipes/launch_sft.sh --dry-run \
-  --config recipes/YourModel/sft/config_sft.yaml \
+  --config recipes/YourModel/sft/config.yaml \
   --accelerate-config recipes/YourModel/fsdp2.yaml \
-  --dataset "$HF_NAMESPACE/my-swarm-sft" --dataset-config verified \
-  --model "$MODEL" --model-revision "${REVISION:-main}"
+  --dataset your-username/my-swarm-sft --dataset-config verified
 ```
 
 The launcher stages committed training code from `HEAD` or `GIT_REVISION` and copies any explicitly selected local YAML files. Keep secrets out of these files. Set `FLAVOR` to match the Accelerate process count and pass `--dataset-revision` to pin the Hub training split. Remove `--dry-run` to submit.
@@ -69,38 +77,32 @@ Check how many examples survived and collect enough data for training. A single 
 
 ### 2. Train SmolSwarm-9B
 
-To train on your own generated conversations, use the default dataset settings.
+The [SFT recipe](recipes/SmolSwarm-9B/sft/config.yaml) fine-tunes Qwen3.5-9B on your `smol-swarm-sft` dataset and publishes `SmolSwarm-9B-SFT` to your account.
 
 ```bash
-source .venv/bin/activate
 recipes/launch_sft.sh --dry-run
 recipes/launch_sft.sh
 ```
 
-The default Job uses `h200x8` for up to 48 hours and pushes a public `SmolSwarm-9B-SFT` model. When overriding `FLAVOR`, match the Accelerate process count to the number of GPUs. For `rtx-pro-6000x4`, pass a copy of the [Accelerate config](recipes/accelerate_configs/fsdp2.yaml) with `num_processes: 4` via `--accelerate-config` and a copy of the SFT config with `gradient_accumulation_steps: 8` via `--config` to keep a global batch of 32.
+The default Job uses eight H200s for up to 48 hours. [FSDP2](recipes/accelerate_configs/fsdp2.yaml) shards the model and checkpoints activations. TRL trains on assistant tokens for three epochs with bf16, a global batch of 32 and a maximum length of 131,072 tokens.
 
-The [SmolSwarm-9B SFT recipe](recipes/SmolSwarm-9B/sft/config_sft.yaml) trains for three epochs with bf16, SDPA, Liger SwiGLU, cosine decay from 1e-5 after 3% warmup, seed 42 and Trackio logging. Eight ranks × one sequence × four accumulation steps gives a global batch of 32. [FSDP2](recipes/accelerate_configs/fsdp2.yaml) shards each decoder layer across all GPUs and checkpoints activations. TRL supervises assistant tokens only, with no packing and a maximum length of 131,072.
-
-**Attention backend.** `attn_implementation: sdpa` is the portable default for `h200x*` and `rtx-pro-6000x4`. On SM90–SM100 GPUs, including the H200 (SM90), [`kernels-community/flash-attn4`](https://huggingface.co/kernels/kernels-community/flash-attn4/tree/0a7c546c9f20dc266a33e4615962241581886aa6) is an optional optimization. The single-H200 test used `einops`, `apache-tvm-ffi` and `nvidia-cutlass-dsl[cu13]`. Add these dependencies to the project and commit the updated lockfile before launching with that kernel. Keep SDPA on RTX PRO 6000 (SM120). At `head_dim = 256`, the FlashAttention 4 forward kernel exceeds the per-block shared-memory limit during compilation.
-
-Kernel selection can restore Transformers’ RMSNorm implementation after Liger patches it. The locked `kernels` package loads Transformers’ FLA and causal-conv1d training kernels from the Hub. The package lock pins the loader. Kernel code resolves at startup from the FLA v3 and Mamba-SSM v7 branches. Rank zero logs the loaded Hub repositories and commit revisions. Training stops before the first GPU step if either kernel is missing on any of the 24 linear attention layers. To use another compatible model, pass both `--model` and `--model-revision` to the launcher.
+H200s use [FlashAttention 4](https://huggingface.co/kernels/kernels-community/flash-attn4/tree/0a7c546c9f20dc266a33e4615962241581886aa6). On RTX PRO 6000, set `attn_implementation: sdpa` under `model_init_kwargs`. For four GPUs, set `num_processes: 4` in the Accelerate config and `gradient_accumulation_steps: 8` in the recipe to keep the same global batch.
 
 The Job saves one final model with its tokenizer and vision processors. Training and the saved checkpoint use TRL’s prefix-preserving chat template unless you set `chat_template_path` in the SFT config. There are no intermediate recovery checkpoints. FSDP2 can gather fp32 parameters even with bf16 compute, so allow about 36 GB for the final weights plus space for the model cache and training data.
 
-Trackio publishes training metrics to the public `${HF_NAMESPACE}/smol-swarms-experiments` Space. The supervised recipe uses `project: sft`. The [AGRPO recipe](recipes/SmolSwarm-9B/rl/README.md) reserves `project: rl` on the same Space.
+Trackio publishes training metrics to the public `smol-swarms-experiments` Space in the same namespace. The supervised recipe uses `project: sft`. The [AGRPO recipe](recipes/SmolSwarm-9B/rl/README.md) reserves `project: rl` on the same Space.
 
 ### 3. Evaluate
 
-Start with one SmallMath problem. Omit `--benchmark smallmath` to include AoPS Math after configuring its judge. See the [evaluation guide](evaluation/README.md) for the complete suite and figures.
+Compare the base model and your trained checkpoint on one SmallMath problem. The SFT run pins the current commit of `SmolSwarm-9B-SFT` in your namespace. Both runs upload their exports to your `smol-swarm-evals` bucket and keep local copies for plotting.
 
 ```bash
 uv run python scripts/run_eval_suite.py --benchmark smallmath --limit 1
-export HF_NAMESPACE="${HF_NAMESPACE:-$(uv run python -c 'from huggingface_hub import whoami; print(whoami()["name"])')}"
-model="$HF_NAMESPACE/SmolSwarm-9B-SFT"
-revision=$(uv run python -c 'from huggingface_hub import model_info; import sys; print(model_info(sys.argv[1]).sha)' "$model")
-uv run python scripts/run_eval_suite.py --benchmark smallmath --label sft --model "$model" --revision "$revision" --limit 1
+uv run python scripts/run_eval_suite.py --benchmark smallmath --label sft --limit 1
 uv run python scripts/plot_results.py --benchmark smallmath --sft exports/smallmath/sft --output outputs/comparison.png
 ```
+
+Omit `--benchmark smallmath` to include AoPS Math after [configuring its judge](evaluation/README.md#aops-structured-judge). See the [evaluation guide](evaluation/README.md) for the complete suite and figures.
 
 | Benchmark | Tasks | Grading |
 | --- | ---: | --- |
@@ -109,6 +111,20 @@ uv run python scripts/plot_results.py --benchmark smallmath --sft exports/smallm
 
 SmallMath derives from [MathArena](https://huggingface.co/datasets/MathArena/smallmath) under CC-BY-NC-SA-4.0. Respect each dataset's terms. The [Apache 2.0 license](LICENSE) covers this project's code.
 
-## Development and citation
+## Development
 
-Run `make style` to format changes and `make quality test` to run the checks. Cite this software using [CITATION.cff](CITATION.cff) and include the Git revision, model and benchmark revisions in experimental reports.
+Run `make style` to format changes and `make quality test` to run the checks.
+
+## Citation
+
+Cite this software using [CITATION.cff](CITATION.cff) and include the Git revision, model and benchmark revisions in experimental reports.
+
+```bibtex
+@misc{benallal2026smolswarm,
+  title  = {{SmolSwarm}},
+  author = {Loubna {Ben Allal} and Lewis Tunstall and Edward Beeching and
+            Carlos Miguel Patiño and Leandro von Werra},
+  year   = {2026},
+  url    = {https://github.com/huggingface/smol-swarm}
+}
+```

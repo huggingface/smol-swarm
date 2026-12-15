@@ -17,9 +17,9 @@ def namespace(dry_run=False):
         return value
     if dry_run:
         return "your-username"
-    from huggingface_hub import whoami
+    from huggingface_hub import HfApi
 
-    return whoami()["name"]
+    return HfApi().whoami()["name"]
 
 
 def rows(path):
