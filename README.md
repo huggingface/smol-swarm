@@ -6,7 +6,7 @@ Train and evaluate your own multi-agent swarm on Hugging Face. Start with a Harb
 2. **Distill the swarm.** Fine-tune the same base model with TRL and FSDP2 on HF Jobs. Publish the checkpoint to the Hub and track training in Trackio.
 3. **Evaluate on held-out tasks.** Use Legion to compare the base and trained checkpoints as teams, independent agents and serial agents. Plot accuracy, output tokens and latency.
 
-The included **SmolSwarm-9B** example uses four [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) agents and two math benchmarks, AoPS Math and SmallMath. The task, model and training settings live in YAML.
+The included **SmolSwarm-9B** example uses four [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/main) agents and two math benchmarks, AoPS Math and SmallMath. The task, model and training settings live in YAML.
 
 ![Training and evaluation workflow](assets/pipeline.svg)
 
@@ -27,14 +27,14 @@ Writes default to the account that owns `HF_TOKEN`. Set `HF_NAMESPACE` to overri
 - Copy [the SFT config](recipes/SmolSwarm-9B/sft/config_sft.yaml) to `recipes/YourModel/sft/config_sft.yaml`. Set the model revision, EOS token, context length, output paths and Hub ID. Check kernel support and disable `use_kernels` or `use_liger_kernel` for unsupported models. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
 - Add your held-out dataset and team spec to [benchmarks.yaml](evaluation/benchmarks.yaml). Use the [evaluation guide](evaluation/README.md) to run both checkpoints on the same tasks.
 
-Set `MODEL` and `REVISION` to your base model ID and Hub commit. Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). Preview the training Job from the repository root.
+Set `MODEL` to your base model ID. The example uses `main` unless you set `REVISION` to a specific Hub revision. Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). Preview the training Job from the repository root.
 
 ```bash
 recipes/launch_sft.sh --dry-run \
   --config recipes/YourModel/sft/config_sft.yaml \
   --accelerate-config recipes/YourModel/fsdp2.yaml \
   --dataset "$HF_NAMESPACE/my-swarm-sft" --dataset-config verified \
-  --model "$MODEL" --model-revision "$REVISION"
+  --model "$MODEL" --model-revision "${REVISION:-main}"
 ```
 
 The launcher stages committed training code from `HEAD` or `GIT_REVISION` and copies any explicitly selected local YAML files. Keep secrets out of these files. Set `FLAVOR` to match the Accelerate process count and pass `--dataset-revision` to pin the Hub training split. Remove `--dry-run` to submit.

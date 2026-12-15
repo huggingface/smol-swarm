@@ -40,7 +40,7 @@ For each task and checkpoint, the serial solo agent gets the measured Team@k out
 
 ## SmolSwarm-9B example
 
-Use the [HF Jobs controller setup](../data/README.md#deploy-a-controller) and the locked [Legion revision](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2). [benchmarks.yaml](benchmarks.yaml) pins both datasets, the public sandbox image and the base model. Each [spec](specs/) uses reasoning off, temperature 1.0, top-p 1.0, top-k 40 and 262,144 context tokens. No local model server is required.
+Use the [HF Jobs controller setup](../data/README.md#deploy-a-controller) and the locked [Legion revision](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2). [benchmarks.yaml](benchmarks.yaml) uses `main` for the base model and pins both datasets and the public sandbox image. Each [spec](specs/) uses reasoning off, temperature 1.0, top-p 1.0, top-k 40 and 262,144 context tokens. No local model server is required.
 
 The included AoPS Math and SmallMath specs use four agents, a selector, 49,152 output tokens per agent and a 2,048-token final turn.
 

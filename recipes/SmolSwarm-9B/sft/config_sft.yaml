@@ -1,6 +1,6 @@
 # Only SFTConfig fields here. Model and dataset IDs are CLI arguments.
 model_init_kwargs:
-  revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+  revision: main
   dtype: bfloat16
   # Portable across H200 and RTX PRO 6000. See README.md for the optional SM90–SM100 kernel.
   attn_implementation: sdpa

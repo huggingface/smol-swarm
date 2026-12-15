@@ -63,6 +63,7 @@ def test_legion(path, tmp_path):
     }
     actual = SwarmSpec.model_validate(compile_spec(spec, manifest, bundle).model_dump())
     assert actual.compute.kind == "hf-jobs"
+    assert actual.inference.revision == BENCHMARKS["revision"] == "main"
     assert actual.inference.hf_jobs.flavor == "h200"
     assert actual.inference.api_key_env == "HF_INFERENCE_TOKEN"
     assert actual.types["agent"].harbor.config["environment"]["backend"] == "hf-sandbox"
