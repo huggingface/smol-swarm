@@ -15,15 +15,7 @@ from legion.sweep import SweepConfig
 
 from smol_swarm import BENCHMARKS, namespace, rows
 from smol_swarm.benchmarks import check_task
-from smol_swarm.jobs import (
-    ControllerBusy,
-    agent_count,
-    check_config,
-    pin_model_revision,
-    resolve_paths,
-    run_cell,
-    validate,
-)
+from smol_swarm.jobs import ControllerBusy, agent_count, resolve_paths, run_cell, validate
 
 logger = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -181,29 +173,17 @@ def main():
 
 def generate(cells, root, dry_run):
     failed = []
-    revisions = {}
     for cell, timeout in cells:
-        if not dry_run:
-            pin_model_revision(cell, revisions)
         task = cell["task"]["selector"]
         pin = cell["task"].get("revision", "main")
         destination = f"hf://buckets/{cell['bucket_id']}/exports/{pin}/{task}"
-        model = cell["model"]
-        if revision := cell.get("inference", {}).get("revision"):
-            model = f"{model}@{revision}"
         print(
-            f"{cell['task']['repo']}@{pin} | {task} | {cell['mode']}@{agent_count(cell)} | "
-            f"{model} | {destination}"
+            f"{cell['task']['repo']}@{pin} | {task} | {cell['mode']}@{agent_count(cell)} | {destination}"
         )
         if not dry_run:
             output = root / task
-            marker = output / "cell.json"
-            if marker.is_file():
-                check_config(marker, cell, output)
+            if (output / "cell.json").is_file() or (output / "index.jsonl").is_file():
                 print(f"Skipping existing export for {task}")
-                continue
-            if (output / "index.jsonl").is_file():
-                logger.warning("Skipping legacy export for %s without a recorded config", task)
                 continue
             try:
                 run_cell(cell, output, destination, timeout=timeout, resume=True, evaluation=False)

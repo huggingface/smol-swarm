@@ -5,7 +5,6 @@ import json
 import logging
 import math
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -26,26 +25,6 @@ from legion.harbor.spec import Agents, Spec, compile_spec
 from smol_swarm import rows
 
 logger = logging.getLogger(__name__)
-
-
-def pin_model_revision(cell, revisions):
-    """Resolve each Hub ref once per run, before launching or comparing saved cells."""
-    inference = cell.get("inference") or {}
-    revision = inference.get("revision")
-    if revision is None:
-        if "hf_jobs" not in inference:
-            return  # Hosted providers may not support Hub revisions.
-        revision = "main"
-    if re.fullmatch(r"[0-9a-f]{40}", revision):
-        return
-    model = cell["model"]
-    key = (model, revision)
-    if key not in revisions:
-        sha = HfApi().model_info(model, revision=revision).sha
-        if not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
-            raise ValueError(f"Missing model commit for {model}@{revision}")
-        revisions[key] = sha
-    inference["revision"] = revisions[key]
 
 
 def resolve_paths(cell, path):

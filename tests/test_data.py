@@ -236,7 +236,7 @@ def test_conversation_roundtrip(tmp_path, trace):
     assert dataset[0] == training_example(trace)
 
 
-def test_dataset_defaults(model_info, monkeypatch, tmp_path, trace):
+def test_dataset_defaults(monkeypatch, tmp_path, trace):
     monkeypatch.setenv("HF_NAMESPACE", "alice")
     api = Mock()
     api.upload_folder.return_value.oid = "d" * 40
@@ -322,7 +322,7 @@ def test_empty_dataset(tmp_path, monkeypatch):
     publish.assert_not_called()
 
 
-def test_generation_continues(model_info, tmp_path, monkeypatch):
+def test_generation_continues(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_NAMESPACE", "alice")
     api = Mock()
     api.upload_folder.return_value.oid = "a" * 40
@@ -331,9 +331,7 @@ def test_generation_continues(model_info, tmp_path, monkeypatch):
     monkeypatch.setattr(run, "run_cell", launch)
     problems = tmp_path / "problems"
     write_rows(problems, [{**PROBLEM, "task": name} for name in ("done", "old", "bad", "good")])
-    [(done, _)] = run.plan(["done"], "alice", "a" * 40)
-    done["inference"]["revision"] = "c" * 40
-    write_rows(tmp_path / "done/cell.json", [done])
+    write_rows(tmp_path / "done/cell.json", [{}])
     write_rows(tmp_path / "old/index.jsonl", [{}])
     monkeypatch.setattr(
         sys, "argv", ["run.py", "--problems", str(problems), "--output", str(tmp_path)]
@@ -342,13 +340,6 @@ def test_generation_continues(model_info, tmp_path, monkeypatch):
         run.main()
     assert [call.args[1].name for call in launch.call_args_list] == ["bad", "good"]
     assert launch.call_args.kwargs["evaluation"] is False
-    model_info.assert_called_once_with(BENCHMARKS["model"], revision="main")
-    assert all(call.args[0]["inference"]["revision"] == "c" * 40 for call in launch.call_args_list)
-
-    model_info.return_value.sha = "e" * 40
-    with pytest.raises(ValueError, match="Configuration changed.*done"):
-        run.generate(run.plan(["done"], "alice", "a" * 40), tmp_path, False)
-    assert launch.call_count == 2
 
 
 def test_pi_defaults_and_recorded_context(trace):
@@ -510,7 +501,7 @@ def test_reference_grading(monkeypatch, tmp_path, mode):
     assert row["grader"] == "answer" and row["agent_correct"]
 
 
-def test_existing_task_repo(model_info, monkeypatch, tmp_path):
+def test_existing_task_repo(monkeypatch, tmp_path):
     import yaml
 
     team = yaml.safe_load((run.HERE / "team.yaml").read_text())
@@ -534,7 +525,6 @@ def test_existing_task_repo(model_info, monkeypatch, tmp_path):
     run.main()
     assert launch.call_count == 2
     cell, output, destination = launch.call_args.args
-    model_info.assert_called_once_with("bob/agent", revision="main")
     assert cell["model"] == "bob/agent" and cell["agents"]["count"] == 2
     assert cell["task"] == {**team["task"], "selector": "lint"}
     assert (
@@ -794,7 +784,7 @@ def test_task_overrides_require_tasks_first(monkeypatch, capsys, option):
     assert "require --tasks" in capsys.readouterr().err
 
 
-def test_generation_busy_preserves_failed_tasks(model_info, monkeypatch, tmp_path):
+def test_generation_busy_preserves_failed_tasks(monkeypatch, tmp_path):
     launch = Mock(
         side_effect=[
             ValueError("failed"),
