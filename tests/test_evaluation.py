@@ -26,10 +26,13 @@ def isolated_home(monkeypatch, tmp_path):
 
 @pytest.fixture
 def team():
-    return substitute(
-        load_spec_yaml((ROOT / "evaluation/specs/smallmath.yaml").read_text()),
+    path = ROOT / "evaluation/specs/smallmath.yaml"
+    cell = substitute(
+        load_spec_yaml(path.read_text()),
         {"BOARD_SPACE": "test", "HF_NAMESPACE": "alice"},
     )
+    jobs.resolve_paths(cell, path)
+    return cell
 
 
 def cohort(task, tokens, mode="team", failure=None):
