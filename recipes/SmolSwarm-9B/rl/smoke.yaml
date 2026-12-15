@@ -1,0 +1,75 @@
+# Smoke test of TRL's async_grpo_swarm example on one HF Job (h200x8): vLLM on GPUs 4-7, the trainer on GPUs 0-3,
+# every agent in its own HF Sandbox. Small and short: 16 teams, 2 rounds, 3 steps, nothing saved or pushed.
+# Paths are relative to the example's directory, where rl_job.sh launches it.
+
+model_name_or_path: Qwen/Qwen3.5-9B
+
+# Harbor tasks: one directory per problem (instruction, an image, a grader). `tasks_dir` takes a local directory of
+# tasks instead of the Hub dataset.
+dataset_name: HuggingFaceSwarms/aops-math-rl-tasks
+dataset_revision: e85291774427451e99f35422c90efa9ef77662a9
+num_tasks: 64
+task_manifest: tasks/manifest.json
+
+# Team: Legion's, 4 agents, each on its own copy of the problem. The team reward is the mean of the 4 copies' grades.
+# Each agent has OpenEnv's bash, read_file and write_file; the board is Legion's, used from bash (`legion-tool`), as in
+# team/team.md. An agent that stops is woken 3 times with the board prompt, then gets Legion's final prompt. Each run of
+# an agent has 30 turns of at most 12288 tokens in a 32768-token context; 55 minutes an agent and 60 a team.
+team: team/team.yaml
+team_overrides:
+  - worlds.sandbox.factory=legion_world:LegionWorld
+  - worlds.sandbox.kwargs.team=team/team.yaml
+  - worlds.sandbox.kwargs.legion_names=true
+  - roles.agent.tools=[bash,read_file,write_file]
+  - worlds.sandbox.kwargs.timeout_s=30
+  - roles.agent.request.chat_template_kwargs.enable_thinking=false
+  - params.rounds=2
+  - worlds.sandbox.kwargs.packages=[numpy==2.5.5,scipy==1.18.1,sympy==1.14.0,mpmath==1.3.0]
+  - params.share=Read the board first; if you haven't posted, post a one-line plan. Before you agree with a result, check it another way or say "not checked". If a teammate posted a different answer, test it or name the wrong step. Continue until /app/answer.txt holds your final answer, then stop.
+  - roles.agent.max_turns=15
+  - roles.agent.max_tokens=12288
+  - roles.agent.context=32768
+  - roles.agent.budget.wall_s=1500
+  - deadline_s=1800
+# Each agent in its own HF Sandbox, kept alive for an hour of inactivity while its teammates finish their round.
+# Sandboxes run unprivileged, so the tasks run smol-swarm's math image (writable /app and /tests), and legion_world.py
+# pip installs the math libraries (worlds.sandbox.kwargs.packages above).
+sandbox: hf-sandbox
+task_image: cr.hf.co/huggingfaceswarms/math-pi-python312@sha256:54d0c30a2a5a5ed67a56f8a59f3a1299e0738a92a277f856d41d3e3d52a62d63
+sandbox_kwargs:
+  - job_timeout=1h
+
+# Rollouts: 4 teams per problem, 16 at once over 2 rollout processes
+num_generations: 4
+max_concurrent_rollouts: 16
+rollout_processes: 2
+max_completion_length: 12288
+token_budget: 65536
+top_p: 1.0
+top_k: 0
+temperature: 1.0
+vllm_server_base_url: http://127.0.0.1:8000
+
+# Training: 4 GPUs, a short GA, 3 steps
+score_centering: true
+learning_rate: 2.5e-6
+lr_scheduler_type: constant
+gradient_accumulation_steps: 2
+max_staleness: 4
+epsilon: 1.0
+epsilon_high: 1.0e+9
+vllm_importance_sampling_clip_min: 0.2
+vllm_importance_sampling_clip_max: 5.0
+bf16: true
+# Rank 0 can wait a long time for groups with reward spread; the other ranks must not time out meanwhile.
+ddp_timeout: 7200
+gradient_checkpointing: true
+max_steps: 3
+logging_steps: 1
+log_completions: false
+num_completions_to_print: 1
+
+save_strategy: "no"
+report_to: none
+output_dir: /tmp/async-grpo-swarm
+seed: 42
