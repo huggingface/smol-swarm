@@ -483,6 +483,6 @@ def test_example_train_and_eval_prompts_match():
         assert train.prompt == evaluation.prompt
         assert train.final.prompt == evaluation.final.prompt
         assert eval_spec.team_file is not None
-        assert (EVAL / eval_spec.team_file).resolve() == expected_team_md
+        assert (EVAL / eval_spec.team_file).read_text() == expected_team_md.read_text()
     generic = Spec.load(GEN / "team.yaml", env=ENV).loop
     assert "answer.txt" not in generic.prompt + generic.final.prompt

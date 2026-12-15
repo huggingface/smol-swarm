@@ -2,7 +2,7 @@
 spec: team.yaml
 overrides:
   bucket_id: ${HF_NAMESPACE}/smol-swarm-traces
-  # Exact SmolSwarm-9B (v03.01) answer-file team instructions and wake-up prompts.
+  # SmolSwarm-9B answer-file team instructions and wake-up prompts.
   team_file: team.md
   loop:
     prompt: >-

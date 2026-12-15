@@ -29,7 +29,7 @@ task:
   secrets: [JUDGE_API_KEY, JUDGE_BASE_URL, JUDGE_MODEL]
 agents:
   count: 4
-team_file: ../../data/generate/team.md
+team_file: team.md
 selector:
   enabled: true
 resources:
