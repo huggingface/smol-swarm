@@ -93,10 +93,9 @@ def plan(tasks, owner, revision=None, *, team=None, repo=None):
     for task in tasks:
         env = {
             "TRAIN_TASK": task,
+            "TRAIN_REVISION": revision or "main",
             "BOARD_SPACE": "smol-preview",
         }
-        if revision:
-            env["TRAIN_REVISION"] = revision
         cell = substitute(base, env)
         cell["task"]["selector"] = check_task(task)
         cell.setdefault("mode", "team")
@@ -126,14 +125,14 @@ def upload_problems(problems, repo, dry_run):
             tasks.append(row["task"])
         if not tasks:
             raise ValueError("No problems")
-        revision = "0" * 40
+        upload_id = None
         if not dry_run:
             api = HfApi()
             api.create_repo(repo, repo_type="dataset", private=False, exist_ok=True)
-            revision = api.upload_folder(
+            upload_id = api.upload_folder(
                 repo_id=repo, repo_type="dataset", folder_path=directory
             ).oid
-    return tasks, revision
+    return tasks, upload_id
 
 
 def main():
@@ -153,6 +152,7 @@ def main():
     if bool(args.repo) != bool(args.revision):
         parser.error("Supply --repo and --revision together")
     owner = args.namespace or namespace(args.dry_run)
+    upload_id = None
     if args.tasks:
         tasks = task_list(args.tasks)
         repo, revision = args.repo, args.revision
@@ -167,23 +167,26 @@ def main():
             else [{"task": "train-001", "problem": "Return the word ready.", "reference": "ready"}]
         )
         repo = hub_id("smol-swarm-tasks", owner)
-        tasks, revision = upload_problems(problems, repo, args.dry_run)
+        tasks, upload_id = upload_problems(problems, repo, args.dry_run)
+        revision = "main"
     # Only the answer-file example uses the sweep's worked-example prompts.
     team = args.team or (HERE / "team.yaml" if args.tasks else None)
     try:
-        generate(plan(tasks, owner, revision, team=team, repo=repo), args.output, args.dry_run)
+        cells = plan(tasks, owner, revision, team=team, repo=repo)
+        generate(cells, args.output, args.dry_run, upload_id=upload_id)
     except ValueError as error:
         parser.error(str(error))
 
 
-def generate(cells, root, dry_run):
+def generate(cells, root, dry_run, *, upload_id=None):
     failed = []
     for cell, timeout in cells:
         task = cell["task"]["selector"]
-        pin = cell["task"].get("revision", "main")
-        destination = f"hf://buckets/{cell['bucket_id']}/exports/{pin}/{task}"
+        revision = cell["task"].get("revision", "main")
+        # Keep exports from different uploads separate even when tasks follow main.
+        destination = f"hf://buckets/{cell['bucket_id']}/exports/{upload_id or revision}/{task}"
         print(
-            f"{cell['task']['repo']}@{pin} | {task} | {cell['mode']}@{agent_count(cell)} | {destination}"
+            f"{cell['task']['repo']}@{revision} | {task} | {cell['mode']}@{agent_count(cell)} | {destination}"
         )
         if not dry_run:
             output = root / task

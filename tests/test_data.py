@@ -240,7 +240,7 @@ def test_conversation_roundtrip(tmp_path, trace):
 def test_generation_defaults(monkeypatch, tmp_path, options, owner):
     monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
     api = Mock()
-    api.upload_folder.return_value.oid = "d" * 40
+    api.upload_folder.return_value.oid = "upload-id"
     monkeypatch.setattr(run, "HfApi", lambda: api)
     monkeypatch.setattr(run, "run_cell", Mock())
     problems = tmp_path / "problems.jsonl"
@@ -255,6 +255,8 @@ def test_generation_defaults(monkeypatch, tmp_path, options, owner):
     cell = run.run_cell.call_args.args[0]
     assert cell["namespace"] == owner
     assert cell["task"]["repo"] == f"{owner}/smol-swarm-tasks"
+    assert cell["task"]["revision"] == "main"
+    assert run.run_cell.call_args.args[2].endswith(f"/exports/upload-id/{PROBLEM['task']}")
     assert cell["bucket_id"] == f"{owner}/smol-swarm-traces"
     assert cell["resources"]["message_board"]["space_id"] == f"{owner}/smol-preview"
 
@@ -362,7 +364,6 @@ def test_empty_dataset(tmp_path, monkeypatch):
 def test_generation_continues(tmp_path, monkeypatch):
     monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
     api = Mock()
-    api.upload_folder.return_value.oid = "a" * 40
     monkeypatch.setattr(run, "HfApi", lambda: api)
     launch = Mock(side_effect=[KeyError("failed"), None])
     monkeypatch.setattr(run, "run_cell", launch)
@@ -551,7 +552,7 @@ def test_existing_task_repo(monkeypatch, tmp_path, bucket, expected):
     import yaml
 
     team = yaml.safe_load((run.HERE / "team.yaml").read_text())
-    team["task"] = {"repo": "bob/tools", "revision": "a" * 40, "selector": "example"}
+    team["task"] = {"repo": "bob/tools", "revision": "tasks-branch", "selector": "example"}
     team["agents"]["count"] = team["workers"]["agents_per_worker"] = 2
     team["model"] = "bob/agent"
     team["bucket_id"] = bucket
@@ -586,7 +587,7 @@ def test_existing_task_repo(monkeypatch, tmp_path, bucket, expected):
     assert cell["task"] == {**team["task"], "selector": "lint"}
     assert (
         output == tmp_path / "lint"
-        and destination == f"hf://buckets/{expected}/exports/{'a' * 40}/lint"
+        and destination == f"hf://buckets/{expected}/exports/tasks-branch/lint"
     )
     tasks.write_text("../bad")
     with pytest.raises(ValueError, match="Invalid task"):
@@ -675,12 +676,22 @@ def test_positive_minimum(monkeypatch, tmp_path, threshold, capsys):
     assert "--min-reward must be finite and positive" in capsys.readouterr().err
 
 
+def test_generation_team_defaults_to_main(tmp_path, monkeypatch, capsys):
+    tasks = tmp_path / "tasks"
+    tasks.write_text("build")
+    team = run.HERE / "team.yaml"
+    monkeypatch.setattr(
+        sys, "argv", ["run.py", "--tasks", str(tasks), "--team", str(team), "--dry-run"]
+    )
+    run.main()
+    assert "your-username/smol-swarm-tasks@main | build" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "extra, message",
     [
         (["--repo", "alice/builds"], "--repo and --revision"),
         (["--revision", "new"], "--repo and --revision"),
-        ([], "TRAIN_REVISION"),
     ],
 )
 def test_generation_input_errors(extra, message, tmp_path, monkeypatch, capsys):
@@ -849,7 +860,7 @@ def test_generation_busy_preserves_failed_tasks(monkeypatch, tmp_path):
         ]
     )
     monkeypatch.setattr(run, "run_cell", launch)
-    cells = run.plan(["bad", "blocked", "later"], "alice", "a" * 40)
+    cells = run.plan(["bad", "blocked", "later"], "alice")
     with pytest.raises(
         SystemExit, match="Stopped at blocked.*Controller busy.*prior.*Failed tasks: bad"
     ):

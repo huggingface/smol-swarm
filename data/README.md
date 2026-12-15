@@ -2,7 +2,7 @@
 
 Run a Legion team on Harbor tasks in HF Sandboxes. Grade each agent, filter the traces and turn the retained conversations into a Hub dataset. The [SFT launcher](../README.md#use-your-own-tasks-and-model) trains the same model with TRL and FSDP2 on HF Jobs, then [Legion evaluation](../evaluation/README.md) measures the swarm on held-out tasks.
 
-Keep training prompts separate from your pinned evaluation tasks. The commands below run from the repository root.
+Keep training prompts separate from your evaluation tasks. The commands below run from the repository root.
 
 ## Deploy a controller
 
@@ -24,7 +24,6 @@ LEGION_STATE_BUCKET=$(python -c 'from smol_swarm.jobs import runtime_bucket; imp
 export LEGION_STATE_BUCKET
 python -c 'import sys; from huggingface_hub import create_bucket; create_bucket(sys.argv[1], visibility="public", exist_ok=True)' "$owner/legion"
 git clone https://github.com/huggingface/legion.git runs/legion
-git -C runs/legion checkout --detach e232b7eee4de9c858996434170a9b838b2e5a8a2
 export LEGION_WHEEL_URL="$(runs/legion/scripts/publish-wheel.sh "hf://buckets/$owner/legion/dist")"
 group="smol-$(openssl rand -hex 6)"
 HF_TOKEN="$(python -c 'from huggingface_hub import get_token; print(get_token() or "")')" \
@@ -35,15 +34,15 @@ HF_TOKEN="$(python -c 'from huggingface_hub import get_token; print(get_token() 
 
 **Use one controller per simultaneous run.** Legion reserves role names such as `agent` across a controller. Sequential cells can reuse it. For concurrent runs, deploy in separate shells with distinct groups, state paths and tokens. Export each printed `LEGION_URL` in its own shell and retain the corresponding `LEGION_TOKEN` securely. The runner locks the controller locally through teardown and refuses a controller with registered swarms. Launches on different hosts need separate controllers even when both appear idle.
 
-The controller and workers run on HF Jobs. Local Python commands coordinate runs, process exports and submit training. The controller defaults to a 48-hour lifetime. Check the [deployment guide](https://github.com/huggingface/legion/blob/e232b7eee4de9c858996434170a9b838b2e5a8a2/docs/deploy-job.md) before renewing it. Cancel the controller Job when finished. The deployment script's `--down` option also deletes controller state.
+The controller and workers run on HF Jobs. Local Python commands coordinate runs, process exports and submit training. The controller defaults to a 48-hour lifetime. Check the [deployment guide](https://github.com/huggingface/legion/blob/main/docs/deploy-job.md) before renewing it. Cancel the controller Job when finished. The deployment script's `--down` option also deletes controller state.
 
 Each team deploys a unique **public board Space** because isolated agents must reach it without the owner's credentials. Use only problems suitable for this setting. The board service manages its own protected authentication snapshots. After swarm teardown the runner checks the replica ID and removes the temporary Space and its snapshot bucket, including on errors. If a Job fails or cleanup warns, check the printed Space ID and remove leftover resources once the workers have stopped. The runner tears down its swarm and model server after export, leaving the shared controller up.
 
 ## Generate
 
-Copy [team.yaml](generate/team.yaml) to `runs/team.yaml`. Point `task.repo` and `task.revision` at an existing Harbor task dataset and commit. Edit the prompts, `model`, `inference.revision`, serving arguments, tool parser, `agents.count` and worker capacity for your model. Set `bucket_id` to a bare name such as `smol-swarm-traces`, an ID such as `my-org/smol-swarm-traces` or the corresponding `hf://buckets/my-org/smol-swarm-traces` URL. The runner accepts fixed Legion teams on HF Jobs with HF Sandbox tasks. Each task runs independently.
+Copy [team.yaml](generate/team.yaml) to `runs/team.yaml`. Point `task.repo` at an existing Harbor task dataset. Leave `task.revision` at `main` to use the default branch. Edit the prompts, `model`, `inference.revision`, serving arguments, tool parser, `agents.count` and worker capacity for your model. Set `bucket_id` to a bare name such as `smol-swarm-traces`, an ID such as `my-org/smol-swarm-traces` or the corresponding `hf://buckets/my-org/smol-swarm-traces` URL. The runner accepts fixed Legion teams on HF Jobs with HF Sandbox tasks. Each task runs independently.
 
-Put one task selector per line in `tasks.txt`, or use JSONL rows such as `{"task":"build-package"}`. Supply task names from the training split. The runner replaces `task.selector` for each task. Override the dataset and revision together with `--repo OWNER/DATASET --revision COMMIT`. This path reads existing tasks without uploading a task dataset.
+Put one task selector per line in `tasks.txt`, or use JSONL rows such as `{"task":"build-package"}`. Supply task names from the training split. The runner replaces `task.selector` for each task. Override the dataset and revision together with `--repo OWNER/DATASET --revision main`. This path reads existing tasks without uploading a task dataset.
 
 ```bash
 uv run python data/generate/run.py --team runs/team.yaml --tasks tasks.txt --dry-run
@@ -59,17 +58,17 @@ Set `--model` and `--model-revision` to match your training tokenizer. Match `--
 
 ### SmolSwarm-9B answer-file example
 
-Before generating traces, verify that your training prompts do not overlap the held-out tasks in [aops-math-bench@0cd05e07](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) or [SmallMath@8b3dbdfc](https://huggingface.co/datasets/HuggingFaceSwarms/SmallMath/tree/8b3dbdfcee4ab4ac5ae27e3c82086e68307c44a2). Compare problem text as well as IDs, including reformatted or paraphrased problems.
+Before generating traces, verify that your training prompts do not overlap the held-out tasks in [aops-math-bench](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench) or [SmallMath](https://huggingface.co/datasets/HuggingFaceSwarms/SmallMath). Compare problem text as well as IDs, including reformatted or paraphrased problems.
 
 If you have access to the private [HuggingFaceSwarms/FineSwarms-Math](https://huggingface.co/datasets/HuggingFaceSwarms/FineSwarms-Math) dataset, you can skip generation and use its `clean_relaxed_collab` configuration. The [worked example](../README.md#worked-example--smolswarm-9b) shows how to preview the training job.
 
 Start with the [quickstart commands](../README.md#1-generate-training-conversations). Each JSONL row contains a unique lowercase `task` slug (letters, digits and hyphens, starting with a letter, at most 31 characters), a `problem` string and a `reference` answer. Keep evaluation tasks separate. Choose fresh output paths for each run.
 
-`generate/run.py` writes Harbor tasks to your public `smol-swarm-tasks` dataset. References are public on the Hub and mounted only in the verifier environment during a Trial. The sandbox uses the public [image digest](../evaluation/benchmarks.yaml) embedded in the benchmark tasks. The runner pins the uploaded commit and expands [sweep.yaml](generate/sweep.yaml) once per problem. The pinned Legion sweep scheduler requires Slurm, so the runner submits each cell through `legion launch` on HF Jobs, one at a time. The [team](generate/team.yaml) shares a message board and uses four Qwen agents. For `--problems`, the default sweep sets the same loop and final prompts as the two math evaluation specs. Existing Harbor tasks and explicit `--team` files keep their own prompts.
+`generate/run.py` writes Harbor tasks to your public `smol-swarm-tasks` dataset. References are public on the Hub and mounted only in the verifier environment during a Trial. The sandbox uses the public [image digest](../evaluation/benchmarks.yaml) embedded in the benchmark tasks. The runner reads tasks from `main` and expands [sweep.yaml](generate/sweep.yaml) once per problem. Wait until generation finishes before replacing those tasks. The Legion sweep scheduler requires Slurm, so the runner submits each cell through `legion launch` on HF Jobs, one at a time. The [team](generate/team.yaml) shares a message board and uses four Qwen agents. For `--problems`, the default sweep sets the same loop and final prompts as the two math evaluation specs. Existing Harbor tasks and explicit `--team` files keep their own prompts.
 
 ### Exports and recovery
 
-By default the runner publishes redacted Harbor exports to `hf://buckets/<namespace>/smol-swarm-traces/exports/<task-revision>/<task>` and saves a copy in `runs/traces/<task>`. New trace and evaluation buckets are public. They include `cell.json` with the team configuration and turn limit. Use secret names only and keep credentials out of your YAML and prompts. Existing repositories and buckets retain their visibility. Generation retains every export with a Trial for each agent, so healthy teammates remain available for grading after a timeout. A failed sync leaves the validated export on disk for another upload. Generation continues after individual failures and reports failed task IDs at exit. Rerun with the same problems and output directory to skip tasks with a local `cell.json` or previously exported `index.jsonl`. Pick a fresh directory when changing the input data. To restore an export, use `hf buckets sync` with its printed bucket prefix and a fresh local directory.
+By default the runner publishes redacted Harbor exports to `hf://buckets/<namespace>/smol-swarm-traces/exports/<upload-id-or-revision>/<task>` and saves a copy in `runs/traces/<task>`. For uploaded problems the path uses the upload ID to keep runs separate. For existing tasks it uses the dataset revision. New trace and evaluation buckets are public. They include `cell.json` with the team configuration and turn limit. Use secret names only and keep credentials out of your YAML and prompts. Existing repositories and buckets retain their visibility. Generation retains every export with a Trial for each agent, so healthy teammates remain available for grading after a timeout. A failed sync leaves the validated export on disk for another upload. Generation continues after individual failures and reports failed task IDs at exit. Rerun with the same problems and output directory to skip tasks with a local `cell.json` or previously exported `index.jsonl`. Pick a fresh directory when changing the input data. To restore an export, use `hf buckets sync` with its printed bucket prefix and a fresh local directory.
 
 ## Grade and filter
 

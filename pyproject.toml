@@ -12,7 +12,7 @@ dependencies = [
     "httpx2==2.18.1",
     "huggingface-hub>=2.7.0",
     "jsonschema==4.26.0",
-    "legion @ git+https://github.com/huggingface/legion.git@e232b7eee4de9c858996434170a9b838b2e5a8a2",
+    "legion @ git+https://github.com/huggingface/legion.git@main",
     "kernels==0.19.1",
     "matplotlib==3.11.2",
     "nvidia-cutlass-dsl[cu13]==4.9.0; sys_platform == 'linux'",
@@ -54,7 +54,7 @@ allow-direct-references = true
 
 [tool.uv]
 # Legion bundles the launcher's installed tool dependencies byte-for-byte.
-# Match the pinned worker's uv.lock. Legion pins msgboard by Git revision.
+# Match the Legion worker’s uv.lock to keep both bundles identical.
 # tests/test_specs.py::test_legion checks the complete bundle SHA-256.
 constraint-dependencies = [
     "anyio==4.15.1",

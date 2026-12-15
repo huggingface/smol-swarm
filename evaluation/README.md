@@ -6,7 +6,7 @@ After [collecting Harbor traces and grading them](../data/README.md) and [traini
 
 Copy a [team spec](specs/) and edit the task, model, serving configuration, prompts and tool settings. Specify at least two fixed agents with `agents.count` or `agents.roles`, a shared loop and a per-agent output budget. All arms use the shared checkpoint. Remove per-role `model` and `inference` overrides. Each team cell needs an isolated board, so the suite rejects a pre-deployed `resources.message_board.url`. Fit the board team on a single worker or omit the board and its tools for multi-worker teams. Adjust `workers.agents_per_worker` and `inference.max_working` accordingly. Keep final instructions usable by independent agents. For tasks without selectable answers, remove the selector. For artifact-only tasks, set `vote: false` in the benchmark entry to omit Vote@k from scoring, plots and CSVs. Voting defaults to enabled.
 
-Add an entry under `benchmarks` in [benchmarks.yaml](benchmarks.yaml), or pass your own file with `--benchmarks` to both commands. An example for a local manifest follows. Replace the dataset, revision, spec and task names with yours.
+Add an entry under `benchmarks` in [benchmarks.yaml](benchmarks.yaml), or pass your own file with `--benchmarks` to both commands. An example for a local manifest follows. Replace the dataset, spec and task names with yours.
 
 ```yaml
 benchmarks:
@@ -14,7 +14,7 @@ benchmarks:
     title: Package builds
     spec: specs/build.yaml
     repo: build-tasks
-    revision: your-dataset-commit
+    revision: main
     tasks: [build-wheel, build-sdist]
     vote: false
     solo_prompt: Complete the build following the task instructions.
@@ -40,7 +40,7 @@ For each task and checkpoint, the serial solo agent gets the measured Team@k out
 
 ## SmolSwarm-9B example
 
-Use the [HF Jobs controller setup](../data/README.md#deploy-a-controller) and the locked [Legion revision](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2). [benchmarks.yaml](benchmarks.yaml) uses `main` for the base model and pins both datasets and the public sandbox image. Each [spec](specs/) uses reasoning off, temperature 1.0, top-p 1.0, top-k 40 and 262,144 context tokens. No local model server is required.
+Use the [HF Jobs controller setup](../data/README.md#deploy-a-controller) for [Legion](https://github.com/huggingface/legion). [benchmarks.yaml](benchmarks.yaml) uses `main` for the base model and both datasets. Each [spec](specs/) uses reasoning off, temperature 1.0, top-p 1.0, top-k 40 and 262,144 context tokens. No local model server is required.
 
 The included AoPS Math and SmallMath specs use four agents, a selector, 49,152 output tokens per agent and a 2,048-token final turn.
 
@@ -48,7 +48,7 @@ The SFT checkpoint intentionally ships TRL’s prefix-preserving training templa
 
 ### AoPS structured judge
 
-For the pinned [AoPS Math Bench](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) verifier, we recommend [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) through HF Router. Before deploying the controller, load a dedicated token with only Inference Providers access into `HF_JUDGE_TOKEN` using your secret manager. The verifier sandbox receives `JUDGE_API_KEY`, so never use your write-scoped `HF_TOKEN` for it.
+For the [AoPS Math Bench](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench) verifier, we recommend [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) through HF Router. Before deploying the controller, load a dedicated token with only Inference Providers access into `HF_JUDGE_TOKEN` using your secret manager. The verifier sandbox receives `JUDGE_API_KEY`, so never use your write-scoped `HF_TOKEN` for it.
 
 ```bash
 export JUDGE_API_KEY="$HF_JUDGE_TOKEN"
@@ -60,7 +60,7 @@ In a sample of 250 structured answers requiring a judge, DeepSeek agreed with `g
 
 ### Run the suite
 
-After `hf auth login` and [controller setup](../data/README.md#deploy-a-controller), `--label sft` selects your account’s `SmolSwarm-9B-SFT` and pins its current commit for the entire run. No namespace settings are needed for your personal account. For a controller deployed with `deploy-job.sh --namespace my-org`, pass `--namespace my-org` to the suite. Bare names use that organization. An explicit ID such as `--model other-org/checkpoint --revision main` keeps its owner. Offline previews use `main` for the default SFT checkpoint and `your-username` for the default account.
+After `hf auth login` and [controller setup](../data/README.md#deploy-a-controller), `--label sft` uses the `main` branch of your account’s `SmolSwarm-9B-SFT`. Avoid updating the checkpoint or datasets during a comparison. No namespace settings are needed for your personal account. For a controller deployed with `deploy-job.sh --namespace my-org`, pass `--namespace my-org` to the suite. Bare names use that organization. An explicit ID such as `--model other-org/checkpoint --revision main` keeps its owner. Offline previews use `your-username` for the default account.
 
 The team spec’s `bucket_id` defaults to `smol-swarm-evals`. Set it to `my-org/smol-swarm-evals` to change only the bucket owner. A benchmark’s optional `export` overrides the spec. Use a bucket name or ID for the standard `<benchmark>/<label>` layout, or a URL such as `hf://buckets/my-org/results/custom/path` to write under `custom/path/<label>`.
 
@@ -98,4 +98,4 @@ uv run python scripts/plot_results.py --benchmark smallmath --sft exports/smallm
 
 Each input is a single checkpoint's root of Legion `summary.json` files or a previously written CSV. Plots require aligned tasks and common replay rates. Error bars show 95% task bootstrap intervals from 2,000 resamples. The two-panel figure shows observed team and independent runs and S1, with the top axis in units of mean S1 output. The three-panel figure compares accuracy, output tokens and derived minutes. Both save their per-task data alongside the PNG.
 
-[Legion derives latency](https://github.com/huggingface/legion/blob/e232b7eee4de9c858996434170a9b838b2e5a8a2/docs/results.md) by replaying token usage and message dependencies at configured rates. These estimates exclude queue time and Job startup. Select@k includes selector overhead on complete runs. After timeouts its cost uses the cohort total.
+[Legion derives latency](https://github.com/huggingface/legion/blob/main/docs/results.md) by replaying token usage and message dependencies at configured rates. These estimates exclude queue time and Job startup. Select@k includes selector overhead on complete runs. After timeouts its cost uses the cohort total.
