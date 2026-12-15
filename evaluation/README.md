@@ -72,6 +72,8 @@ uv run python scripts/run_eval_suite.py --benchmark smallmath --resume
 uv run python scripts/run_eval_suite.py --benchmark smallmath --label sft --resume
 ```
 
+By default, `--resume` follows `main` and cannot detect a checkpoint replaced on that branch.
+
 Omit `--benchmark` for every dataset in the manifest. The local layout is `exports/<benchmark>/<label>/<task>/<mode>/`, mirrored by default to a public bucket under `hf://buckets/<namespace>/smol-swarm-evals`. The runner checks for a Trial per agent and validates each arm before syncing the export, including `cell.json`. Only a successful upload moves the staged directory to its final local path. Missing Trials or a broken export stop the run. Resume checks the configuration and evidence, quarantines incomplete exports under `.partial-*` and retries them. After a failed sync it uploads the staged export again without rerunning the agents. Plotting skips these directories. Use a fresh output directory and archive previous bucket exports before changing checkpoints under a label.
 
 Use a dedicated controller and network group for each concurrent run. The runner holds the local lock for up to ten minutes after requesting deletion while Legion drains the swarm. If deletion takes longer, the runner preserves the export and warns. The next launch refuses a controller with any registered swarm. Check each listed name with `legion status NAME`. Wait for active work to finish. Only if you confirm that a swarm is an abandoned run you own, remove it with `legion stop NAME --delete` and wait for it to disappear before resuming.

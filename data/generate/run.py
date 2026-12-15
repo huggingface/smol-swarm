@@ -180,11 +180,14 @@ def main():
 
 def generate(cells, root, dry_run, *, upload_id=None):
     failed = []
+    export_id = upload_id
     for cell, timeout in cells:
         task = cell["task"]["selector"]
         revision = cell["task"].get("revision", "main")
-        # Keep exports from different uploads separate even when tasks follow main.
-        destination = f"hf://buckets/{cell['bucket_id']}/exports/{upload_id or revision}/{task}"
+        # Separate exports by dataset commit without changing the requested task revision.
+        if not dry_run and export_id is None:
+            export_id = HfApi().dataset_info(cell["task"]["repo"], revision=revision).sha
+        destination = f"hf://buckets/{cell['bucket_id']}/exports/{export_id or revision}/{task}"
         print(
             f"{cell['task']['repo']}@{revision} | {task} | {cell['mode']}@{agent_count(cell)} | {destination}"
         )

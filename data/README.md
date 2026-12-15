@@ -13,6 +13,8 @@ Run from the repository root after `uv sync --locked` and `hf auth login`. Use y
 - For structured AoPS tasks, set the [HF Router judge variables](../evaluation/README.md#aops-structured-judge) before deploying. Use a dedicated token with only Inference Providers access for `JUDGE_API_KEY`. Add `--secret JUDGE_API_KEY --secret JUDGE_BASE_URL --secret JUDGE_MODEL` to the deployment command for AoPS.
 - Use an existing access-controlled runtime bucket for Legion's controller database and raw sessions, which can include credentials. The default is the HF Jobs staging bucket `<namespace>/jobs-artifacts`. If you have no staging bucket yet, set `LEGION_STATE_BUCKET` to the full ID of a restricted bucket you control. The setup checks its visibility before deployment.
 
+Build the controller and worker wheel from the installed Legion client’s commit so their tool bundles match. To upgrade, run `uv lock --upgrade-package legion`, run `uv sync --locked` again and redeploy.
+
 The commands below use your personal account after login. No namespace settings are needed. To deploy for an organization, replace the `owner` lookup with `owner=my-org` so the deployment uses `deploy-job.sh --namespace my-org`. Pass the same `--namespace my-org` to generation and evaluation. In those jobs, bare dataset, model and bucket names inherit this owner. An explicit ID such as `other-org/tasks` keeps its own owner. When publishing training conversations, pass `--dataset my-org/smol-swarm-sft` to `data/to_messages.py` so the organization’s training job can find them.
 
 ```bash
@@ -23,7 +25,14 @@ export LEGION_TOKEN="$(openssl rand -hex 24)"
 LEGION_STATE_BUCKET=$(python -c 'from smol_swarm.jobs import runtime_bucket; import sys; print(runtime_bucket(sys.argv[1]))' "$owner")
 export LEGION_STATE_BUCKET
 python -c 'import sys; from huggingface_hub import create_bucket; create_bucket(sys.argv[1], visibility="public", exist_ok=True)' "$owner/legion"
+legion_commit=$(uv run --locked python -c '
+import json
+from importlib.metadata import distribution
+source = json.loads(distribution("legion").read_text("direct_url.json"))
+print(source["vcs_info"]["commit_id"])
+')
 git clone https://github.com/huggingface/legion.git runs/legion
+git -C runs/legion checkout --detach "$legion_commit"
 export LEGION_WHEEL_URL="$(runs/legion/scripts/publish-wheel.sh "hf://buckets/$owner/legion/dist")"
 group="smol-$(openssl rand -hex 6)"
 HF_TOKEN="$(python -c 'from huggingface_hub import get_token; print(get_token() or "")')" \
@@ -68,7 +77,7 @@ Start with the [quickstart commands](../README.md#1-generate-training-conversati
 
 ### Exports and recovery
 
-By default the runner publishes redacted Harbor exports to `hf://buckets/<namespace>/smol-swarm-traces/exports/<upload-id-or-revision>/<task>` and saves a copy in `runs/traces/<task>`. For uploaded problems the path uses the upload ID to keep runs separate. For existing tasks it uses the dataset revision. New trace and evaluation buckets are public. They include `cell.json` with the team configuration and turn limit. Use secret names only and keep credentials out of your YAML and prompts. Existing repositories and buckets retain their visibility. Generation retains every export with a Trial for each agent, so healthy teammates remain available for grading after a timeout. A failed sync leaves the validated export on disk for another upload. Generation continues after individual failures and reports failed task IDs at exit. Rerun with the same problems and output directory to skip tasks with a local `cell.json` or previously exported `index.jsonl`. Pick a fresh directory when changing the input data. To restore an export, use `hf buckets sync` with its printed bucket prefix and a fresh local directory.
+By default the runner publishes redacted Harbor exports to `hf://buckets/<namespace>/smol-swarm-traces/exports/<dataset-commit>/<task>` and saves a copy in `runs/traces/<task>`. The runner uses the upload ID for new problems and looks up the dataset commit once for existing tasks. Offline previews show the requested branch or tag instead. New trace and evaluation buckets are public. They include `cell.json` with the team configuration and turn limit. Use secret names only and keep credentials out of your YAML and prompts. Existing repositories and buckets retain their visibility. Generation retains every export with a Trial for each agent, so healthy teammates remain available for grading after a timeout. A failed sync leaves the validated export on disk for another upload. Generation continues after individual failures and reports failed task IDs at exit. Rerun with the same problems and output directory to skip tasks with a local `cell.json` or previously exported `index.jsonl`. Pick a fresh directory when changing the input data. To restore an export, use `hf buckets sync` with its printed bucket prefix and a fresh local directory.
 
 ## Grade and filter
 

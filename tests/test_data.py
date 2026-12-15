@@ -561,7 +561,9 @@ def test_existing_task_repo(monkeypatch, tmp_path, bucket, expected):
     tasks = tmp_path / "tasks"
     tasks.write_text('build\n{"task":"lint"}\n')
     monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
-    monkeypatch.setattr(run, "HfApi", Mock(side_effect=AssertionError))
+    api = Mock()
+    api.dataset_info.return_value.sha = "dataset-commit"
+    monkeypatch.setattr(run, "HfApi", lambda: api)
     launch = Mock()
     monkeypatch.setattr(run, "run_cell", launch)
     monkeypatch.setattr(
@@ -580,6 +582,7 @@ def test_existing_task_repo(monkeypatch, tmp_path, bucket, expected):
         ],
     )
     run.main()
+    api.dataset_info.assert_called_once_with("bob/tools", revision="tasks-branch")
     assert launch.call_count == 2
     cell, output, destination = launch.call_args.args
     assert cell["bucket_id"] == expected and cell["namespace"] == "my-org"
@@ -587,7 +590,7 @@ def test_existing_task_repo(monkeypatch, tmp_path, bucket, expected):
     assert cell["task"] == {**team["task"], "selector": "lint"}
     assert (
         output == tmp_path / "lint"
-        and destination == f"hf://buckets/{expected}/exports/tasks-branch/lint"
+        and destination == f"hf://buckets/{expected}/exports/dataset-commit/lint"
     )
     tasks.write_text("../bad")
     with pytest.raises(ValueError, match="Invalid task"):
@@ -864,7 +867,7 @@ def test_generation_busy_preserves_failed_tasks(monkeypatch, tmp_path):
     with pytest.raises(
         SystemExit, match="Stopped at blocked.*Controller busy.*prior.*Failed tasks: bad"
     ):
-        run.generate(cells, tmp_path, False)
+        run.generate(cells, tmp_path, False, upload_id="upload-id")
     assert launch.call_count == 2
 
 
@@ -941,6 +944,7 @@ def test_board_failure_patterns_are_line_local():
 
 @pytest.mark.parametrize("options,owner", [([], "your-username"), (["--namespace", "org"], "org")])
 def test_generation_preview(monkeypatch, tmp_path, capsys, options, owner):
+    monkeypatch.setattr(run, "HfApi", Mock(side_effect=AssertionError))
     monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(side_effect=AssertionError))
     tasks = tmp_path / "tasks"
     tasks.write_text("build")
@@ -955,11 +959,11 @@ def test_generation_preview(monkeypatch, tmp_path, capsys, options, owner):
             "--repo",
             "builds",
             "--revision",
-            "main",
+            "tasks-branch",
             *options,
         ],
     )
     run.main()
     output = capsys.readouterr().out
-    assert f"{owner}/builds@main" in output
-    assert f"hf://buckets/{owner}/smol-swarm-traces/exports/main/build" in output
+    assert f"{owner}/builds@tasks-branch" in output
+    assert f"hf://buckets/{owner}/smol-swarm-traces/exports/tasks-branch/build" in output

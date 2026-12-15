@@ -47,7 +47,7 @@ recipes/launch_sft.sh --dry-run \
   --dataset my-swarm-sft --dataset-config verified
 ```
 
-The launcher stages committed training code from `HEAD` or `GIT_REVISION` and copies any explicitly selected local YAML files. Keep secrets out of these files. Set `FLAVOR` to match the Accelerate process count. The training split defaults to `main`. Remove `--dry-run` to submit.
+The launcher stages committed training code from `HEAD` or `GIT_REVISION` and copies any explicitly selected local YAML files. Keep secrets out of these files. Set `FLAVOR` to match the Accelerate process count. The training dataset revision defaults to `main`. Pass `--dataset-revision` to use another branch or tag. Remove `--dry-run` to submit.
 
 For an uncommitted or external Jinja template, pass `--chat-template path/to/custom.jinja` to the launcher. It copies the file into the Job and overrides `chat_template_path` for this run. Otherwise, use `chat_template_path` for a Hub model ID or a committed template under `recipes/`. If TRL cannot preserve prefixes, training warns and tries the tokenizer’s own template. Assistant-only loss requires generation markers.
 
