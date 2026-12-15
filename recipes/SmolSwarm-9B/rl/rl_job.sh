@@ -8,7 +8,7 @@ apt-get update -qq && apt-get install -y -qq curl git >/dev/null
 curl -LsSf https://astral.sh/uv/0.13.15/install.sh | sh >/dev/null
 export PATH="$HOME/.local/bin:$PATH"
 uv venv -q -p 3.12 /env
-uv pip install -q --python /env/bin/python -r recipes/SmolSwarm-9B/rl/requirements.txt trackio==0.43.0
+uv pip install -q --python /env/bin/python -r recipes/SmolSwarm-9B/rl/requirements.txt
 uv pip install -q --python /env/bin/python --no-deps -e trl
 export PATH="/env/bin:$PATH" VLLM_V1_OUTPUT_PROC_CHUNK_SIZE=1 TRL_EXPERIMENTAL_SILENCE=1
 example=trl/examples/async_grpo_swarm
