@@ -26,14 +26,14 @@ source .venv/bin/activate
 hf auth login
 ```
 
-Datasets, checkpoints, Trackio metrics and evaluation exports default to your Hub account. To publish under an organization, pass `--namespace my-org` to each publishing command or set `HF_NAMESPACE` once. The flag takes precedence.
+Datasets, checkpoints, Trackio metrics and evaluation exports default to your Hub account. For an organization, run `export HF_NAMESPACE=my-org` before deploying the controller. The `--namespace` flag overrides this setting and must match the controller’s namespace for generation and evaluation.
 
 Live runs incur charges and publish datasets (including reference answers), redacted trace and evaluation exports, model checkpoints and Trackio metrics by default. Use only inputs you can share publicly. Use a small sample to check your quota and costs. A full suite runs three swarms per task per checkpoint.
 
 ## Use your own tasks and model
 
 - Copy the [generation team](data/generate/team.yaml). Set `task.repo` and `task.revision` to your Harbor dataset and commit. Set `model`, `inference.revision`, the serving parameters and team size. [Generate from a task list](data/README.md#generate), grade the recorded rewards and filter with the same tokenizer used for training.
-- Copy [the SFT config](recipes/SmolSwarm-9B/sft/config.yaml) to `recipes/YourModel/sft/config.yaml`. Set `model_name_or_path`, `model_init_kwargs.revision`, the EOS token, context length, output paths and Hub ID. Check kernel support and disable `use_kernels` for unsupported models. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
+- Copy [the SFT config](recipes/SmolSwarm-9B/sft/config.yaml) to `recipes/YourModel/sft/config.yaml`. Set `model_name_or_path`, `model_init_kwargs.revision`, the EOS token, context length, output paths and Hub ID. Disable `use_kernels` for unsupported models and set `attn_implementation: sdpa` where FlashAttention 4 is unsupported. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
 - Add your held-out dataset and team spec to [benchmarks.yaml](evaluation/benchmarks.yaml). Use the [evaluation guide](evaluation/README.md) to run both checkpoints on the same tasks.
 
 Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). Replace `your-username` with the dataset owner. To override the recipe’s model for one run, pass `--model` and `--model-revision` together.
@@ -86,7 +86,9 @@ recipes/launch_sft.sh
 
 The default Job uses eight H200s for up to 48 hours. [FSDP2](recipes/accelerate_configs/fsdp2.yaml) shards the model and checkpoints activations. TRL trains on assistant tokens for three epochs with bf16, a global batch of 32 and a maximum length of 131,072 tokens.
 
-H200s use [FlashAttention 4](https://huggingface.co/kernels/kernels-community/flash-attn4/tree/0a7c546c9f20dc266a33e4615962241581886aa6). On RTX PRO 6000, set `attn_implementation: sdpa` under `model_init_kwargs`. For four GPUs, set `num_processes: 4` in the Accelerate config and `gradient_accumulation_steps: 8` in the recipe to keep the same global batch.
+H200s use [FlashAttention 4](https://huggingface.co/kernels/kernels-community/flash-attn4). On RTX PRO 6000, set `attn_implementation: sdpa` under `model_init_kwargs`. For four GPUs, set `num_processes: 4` in the Accelerate config and `gradient_accumulation_steps: 8` in the recipe to keep the same global batch.
+
+For a single GPU without FSDP2, reduce `max_length` (for example, to 4,096) and set `activation_checkpointing: true`. If using the older `gradient_checkpointing: true` alias, remove `activation_checkpointing` from the recipe because it takes precedence.
 
 The Job saves one final model with its tokenizer and vision processors. Training and the saved checkpoint use TRL’s prefix-preserving chat template unless you set `chat_template_path` in the SFT config. There are no intermediate recovery checkpoints. FSDP2 can gather fp32 parameters even with bf16 compute, so allow about 36 GB for the final weights plus space for the model cache and training data.
 

@@ -60,7 +60,7 @@ In a sample of 250 structured answers requiring a judge, DeepSeek agreed with `g
 
 ### Run the suite
 
-After `hf auth login` and [controller setup](../data/README.md#deploy-a-controller), `--label sft` selects your account’s `SmolSwarm-9B-SFT` and pins its current commit for the entire run. Pass `--namespace my-org` or set `HF_NAMESPACE` to use an organization for the checkpoint and exports. Previews use `main` offline.
+After `hf auth login` and [controller setup](../data/README.md#deploy-a-controller), `--label sft` selects your account’s `SmolSwarm-9B-SFT` and pins its current commit for the entire run. For an organization, use the same `--namespace my-org` or `HF_NAMESPACE` as the deployed controller. Previews use `main` offline.
 
 The runner launches one swarm at a time. Each cell starts a GPU Job, so begin with `--limit 1`.
 

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from huggingface_hub.errors import BucketNotFoundError
+from huggingface_hub.errors import BucketNotFoundError, GatedRepoError, RepositoryNotFoundError
 from legion import evidence
 from legion.harbor.spec import substitute
 from legion.models import load_spec_yaml
@@ -247,6 +247,21 @@ def test_sft_checkpoint(monkeypatch, capsys):
     assert lookup.call_count == 1
     args = evaluate.call_args.args[0]
     assert args.model == "bob/x" and args.revision == "v1"
+
+
+@pytest.mark.parametrize("error", [RepositoryNotFoundError, GatedRepoError])
+def test_inaccessible_sft_checkpoint(monkeypatch, capsys, error):
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["run_eval_suite.py", "--label", "sft", "--namespace", "org"])
+    lookup = Mock(side_effect=error("inaccessible", response=Mock(headers={})))
+    monkeypatch.setattr(suite.HfApi, "model_info", lookup)
+    with pytest.raises(SystemExit) as exc:
+        suite.main()
+    assert exc.value.code == 2
+    message = capsys.readouterr().err
+    assert "Cannot access org/SmolSwarm-9B-SFT" in message
+    assert "--namespace" in message and "--model and --revision" in message
 
 
 def test_both_figures(tmp_path):

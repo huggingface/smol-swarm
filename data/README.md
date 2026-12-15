@@ -13,6 +13,8 @@ Run from the repository root after `uv sync --locked` and `hf auth login`. Use y
 - For structured AoPS tasks, set the [HF Router judge variables](../evaluation/README.md#aops-structured-judge) before deploying. Use a dedicated token with only Inference Providers access for `JUDGE_API_KEY`. Add `--secret JUDGE_API_KEY --secret JUDGE_BASE_URL --secret JUDGE_MODEL` to the deployment command for AoPS.
 - Use an existing access-controlled runtime bucket for Legion's controller database and raw sessions, which can include credentials. The default is the HF Jobs staging bucket `<namespace>/jobs-artifacts`. If you have no staging bucket yet, set `LEGION_STATE_BUCKET` to the full ID of a restricted bucket you control. The setup checks its visibility before deployment.
 
+Generation and evaluation must use the same namespace as the deployed controller. For an organization, run `export HF_NAMESPACE=my-org` before deployment and keep it set for both commands. If you prefer `--namespace my-org`, set `owner=my-org` in place of the lookup below.
+
 ```bash
 set -e
 source .venv/bin/activate

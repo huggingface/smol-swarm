@@ -6,6 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from huggingface_hub import HfApi
+from huggingface_hub.errors import RepositoryNotFoundError
 from legion.harbor.spec import substitute
 from legion.models import load_spec_yaml
 from legion.sweep import _match_cell_tokens, _team_token_budgets
@@ -152,7 +153,13 @@ def main():
     if args.label == "sft" and not args.model:
         args.model = f"{owner}/SmolSwarm-9B-SFT"
         # Pin one checkpoint across every arm and benchmark in this run.
-        args.revision = "main" if args.dry_run else HfApi().model_info(args.model).sha
+        try:
+            args.revision = "main" if args.dry_run else HfApi().model_info(args.model).sha
+        except RepositoryNotFoundError:  # Includes GatedRepoError.
+            parser.error(
+                f"Cannot access {args.model}. Train and publish it first, check your access "
+                "and --namespace, or specify --model and --revision."
+            )
     for name in [args.benchmark] if args.benchmark else benchmarks:
         evaluate(args, name, owner)
 

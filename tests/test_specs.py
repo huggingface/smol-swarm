@@ -83,7 +83,7 @@ def test_accelerate_and_sft(monkeypatch, tmp_path):
     assert env["FSDP_ACTIVATION_CHECKPOINTING"] == env["FSDP_RESHARD_AFTER_FORWARD"] == "true"
     assert getattr(modeling_qwen3_5, env["FSDP_TRANSFORMER_CLS_TO_WRAP"])
     recipe = yaml.safe_load(RECIPE.read_text())
-    assert recipe["model_name_or_path"] == "Qwen/Qwen3.5-9B"
+    assert recipe["model_name_or_path"] == BENCHMARKS["model"]
     assert set(recipe) - {"model_name_or_path"} <= {f.name for f in fields(SFTConfig)}
     assert recipe["bf16"] and recipe["push_to_hub"]
     assert recipe["model_init_kwargs"]["revision"] == BENCHMARKS["revision"]
