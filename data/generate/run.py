@@ -13,9 +13,16 @@ from legion.models import load_spec_yaml
 from legion.profiles import overlay
 from legion.sweep import SweepConfig
 
-from smol_swarm import BENCHMARKS, namespace, rows
+from smol_swarm import BENCHMARKS, hub_id, namespace, rows
 from smol_swarm.benchmarks import check_task
-from smol_swarm.jobs import ControllerBusy, agent_count, resolve_paths, run_cell, validate
+from smol_swarm.jobs import (
+    ControllerBusy,
+    agent_count,
+    resolve_paths,
+    resolve_targets,
+    run_cell,
+    validate,
+)
 
 logger = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -85,7 +92,6 @@ def plan(tasks, owner, revision=None, *, team=None, repo=None):
         base["task"]["revision"] = revision
     for task in tasks:
         env = {
-            "HF_NAMESPACE": owner,
             "TRAIN_TASK": task,
             "BOARD_SPACE": "smol-preview",
         }
@@ -94,10 +100,8 @@ def plan(tasks, owner, revision=None, *, team=None, repo=None):
         cell = substitute(base, env)
         cell["task"]["selector"] = check_task(task)
         cell.setdefault("mode", "team")
-        cell["namespace"] = owner
-        cell.setdefault("bucket_id", f"{owner}/smol-swarm-traces")
-        if not cell["bucket_id"].startswith(f"{owner}/"):
-            raise ValueError("Export bucket must use HF_NAMESPACE")
+        cell.setdefault("bucket_id", "smol-swarm-traces")
+        resolve_targets(cell, owner)
         resolve_paths(cell, path)
         validate(cell)
         yield cell, sweep.run_timeout
@@ -162,7 +166,7 @@ def main():
             if args.problems
             else [{"task": "train-001", "problem": "Return the word ready.", "reference": "ready"}]
         )
-        repo = f"{owner}/smol-swarm-tasks"
+        repo = hub_id("smol-swarm-tasks", owner)
         tasks, revision = upload_problems(problems, repo, args.dry_run)
     # Only the answer-file example uses the sweep's worked-example prompts.
     team = args.team or (HERE / "team.yaml" if args.tasks else None)

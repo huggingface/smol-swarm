@@ -22,9 +22,23 @@ from legion import export, voting
 from legion.client import Client, ClientError
 from legion.harbor.spec import Agents, Spec, compile_spec
 
-from smol_swarm import rows
+from smol_swarm import hub_id, rows
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_targets(cell, owner):
+    """Qualify Hub targets before Legion validates the task and compiles the cell."""
+    cell["namespace"] = owner
+    cell["task"]["repo"] = hub_id(cell["task"]["repo"], owner)
+    cell["bucket_id"] = hub_id(cell["bucket_id"].removeprefix("hf://buckets/"), owner)
+    roles = cell.get("agents", {}).get("roles") or {}
+    for block in [cell, *roles.values()]:
+        if block.get("model"):
+            block["model"] = hub_id(block["model"], owner)
+    board = (cell.get("resources") or {}).get("message_board") or {}
+    if board.get("space_id"):
+        board["space_id"] = hub_id(board["space_id"], owner)
 
 
 def resolve_paths(cell, path):
@@ -87,7 +101,7 @@ def wait_for_trials(client, name, deadline):
 
 def runtime_bucket(owner):
     """Keep controller credentials and raw worker state out of published exports."""
-    bucket = os.getenv("LEGION_STATE_BUCKET") or f"{owner}/jobs-artifacts"
+    bucket = hub_id(os.getenv("LEGION_STATE_BUCKET") or "jobs-artifacts", owner)
     if not HfApi().bucket_info(bucket).private:
         raise ValueError("Legion credentials require access-controlled runtime storage")
     return bucket
@@ -173,7 +187,10 @@ def launch_isolated(client, cell, output, timeout):
     board = None
     resources = cell.get("resources") or {}
     if "message_board" in resources and not (resources["message_board"] or {}).get("url"):
-        board = f"{cell['namespace']}/{name}"
+        # Honor an explicit Space owner while keeping every board disposable and unique.
+        space = (resources["message_board"] or {}).get("space_id") or ""
+        board_owner = space.split("/")[0] if "/" in space else cell["namespace"]
+        board = f"{board_owner}/{name}"
         check_board_available(board)
         cell["resources"]["message_board"] = {
             **(cell["resources"]["message_board"] or {}),

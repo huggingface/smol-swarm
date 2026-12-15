@@ -7,7 +7,8 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from legion.harbor.config import PI_VERSION
-from legion.harbor.spec import Spec
+from legion.harbor.spec import SpecLimits
+from legion.models import load_spec_yaml
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
@@ -22,11 +23,9 @@ def defaults():
     """Check the pinned Pi version and recover the Harbor prompt extension."""
     if PI_VERSION != PI["version"]:
         raise ValueError("Refresh the Pi tool schemas for the installed Legion version")
-    spec = Spec.load(
-        ROOT / "data/generate/team.yaml",
-        env={"HF_NAMESPACE": "offline", "BOARD_SPACE": "offline", "TRAIN_REVISION": "0" * 40},
-    )
-    return {t["name"]: t for t in PI["tools"]}, turn_budget(spec.limits.agent_max_turns)
+    team = load_spec_yaml((ROOT / "data/generate/team.yaml").read_text())
+    limits = SpecLimits.model_validate(team["limits"])
+    return {t["name"]: t for t in PI["tools"]}, turn_budget(limits.agent_max_turns)
 
 
 def turn_budget(turns):

@@ -26,7 +26,9 @@ source .venv/bin/activate
 hf auth login
 ```
 
-Datasets, checkpoints, Trackio metrics and evaluation exports default to your Hub account. For an organization, run `export HF_NAMESPACE=my-org` before deploying the controller. The `--namespace` flag overrides this setting and must match the controller’s namespace for generation and evaluation.
+After login, bare Hub names such as `smol-swarm-sft` use your personal account with no extra flags or environment variables. To publish just one target to an organization, use its full ID, for example `--dataset my-org/smol-swarm-sft` with `data/to_messages.py` or `hub_model_id: my-org/SmolSwarm-9B-SFT` in the training recipe.
+
+To run HF Jobs under an organization, pass `--namespace my-org` to `recipes/launch_sft.sh`, `data/generate/run.py` or `scripts/run_eval_suite.py`. Generation and evaluation must match the Legion controller deployed with `deploy-job.sh --namespace my-org`. Bare names inherit the job namespace. An explicit ID such as `other-org/dataset` always keeps its owner. Offline previews use `your-username` unless you specify a namespace.
 
 Live runs incur charges and publish datasets (including reference answers), redacted trace and evaluation exports, model checkpoints and Trackio metrics by default. Use only inputs you can share publicly. Use a small sample to check your quota and costs. A full suite runs three swarms per task per checkpoint.
 
@@ -36,13 +38,13 @@ Live runs incur charges and publish datasets (including reference answers), reda
 - Copy [the SFT config](recipes/SmolSwarm-9B/sft/config.yaml) to `recipes/YourModel/sft/config.yaml`. Set `model_name_or_path`, `model_init_kwargs.revision`, the EOS token, context length, output paths and Hub ID. Disable `use_kernels` for unsupported models and set `attn_implementation: sdpa` where FlashAttention 4 is unsupported. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
 - Add your held-out dataset and team spec to [benchmarks.yaml](evaluation/benchmarks.yaml). Use the [evaluation guide](evaluation/README.md) to run both checkpoints on the same tasks.
 
-Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). Replace `your-username` with the dataset owner. To override the recipe’s model for one run, pass `--model` and `--model-revision` together.
+Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). To override the recipe’s model for one run, pass `--model` and `--model-revision` together.
 
 ```bash
 recipes/launch_sft.sh --dry-run \
   --config recipes/YourModel/sft/config.yaml \
   --accelerate-config recipes/YourModel/fsdp2.yaml \
-  --dataset your-username/my-swarm-sft --dataset-config verified
+  --dataset my-swarm-sft --dataset-config verified
 ```
 
 The launcher stages committed training code from `HEAD` or `GIT_REVISION` and copies any explicitly selected local YAML files. Keep secrets out of these files. Set `FLAVOR` to match the Accelerate process count and pass `--dataset-revision` to pin the Hub training split. Remove `--dry-run` to submit.

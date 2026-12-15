@@ -12,7 +12,7 @@ from transformers import AutoProcessor, AutoTokenizer, TrainerCallback
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
 from trl import SFTConfig, SFTTrainer
 
-from smol_swarm import ROOT, namespace
+from smol_swarm import ROOT, hub_id, namespace
 from smol_swarm.templates import set_training_template
 
 RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config.yaml"
@@ -21,10 +21,10 @@ RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config.yaml"
 def load_config(path, owner):
     values = yaml.safe_load(path.read_text())
     # model_name_or_path belongs to TRL's ModelConfig, not SFTConfig.
-    model = values.pop("model_name_or_path", None)
-    for field in ("hub_model_id", "trackio_space_id"):
+    for field in ("model_name_or_path", "hub_model_id", "trackio_space_id"):
         if values.get(field):
-            values[field] = values[field].replace("${HF_NAMESPACE}", owner)
+            values[field] = hub_id(values[field], owner)
+    model = values.pop("model_name_or_path", None)
     return model, SFTConfig(**values)
 
 
@@ -99,7 +99,7 @@ def main():
     parser.add_argument(
         "--chat-template", help="Override chat_template_path with a staged Jinja file"
     )
-    parser.add_argument("--dataset", help="Default to the caller's smol-swarm-sft dataset")
+    parser.add_argument("--dataset", default="smol-swarm-sft", help="Dataset name or owner/name")
     parser.add_argument("--dataset-config", default="clean_relaxed_collab")
     parser.add_argument("--dataset-revision", default="main")
     parser.add_argument("--namespace", help="Hub account or organization for artifacts")
@@ -109,6 +109,7 @@ def main():
     owner = args.namespace or namespace()
     model, config = load_config(args.config, owner)
     if args.model:
+        args.model = hub_id(args.model, owner)
         if args.model != model and not args.model_revision:
             parser.error("Supply --model-revision for a custom --model")
         model = args.model
@@ -123,7 +124,7 @@ def main():
     if not revision:
         parser.error("Supply --model-revision or model_init_kwargs.revision")
     data = load_dataset(
-        args.dataset or f"{owner}/smol-swarm-sft",
+        hub_id(args.dataset, owner),
         args.dataset_config,
         revision=args.dataset_revision,
         split="train",

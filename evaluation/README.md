@@ -13,7 +13,7 @@ benchmarks:
   builds:
     title: Package builds
     spec: specs/build.yaml
-    repo: your-username/build-tasks
+    repo: build-tasks
     revision: your-dataset-commit
     tasks: [build-wheel, build-sdist]
     vote: false
@@ -28,7 +28,7 @@ Set top-level `model` and `revision` together to override the spec’s model and
 ```bash
 uv run python scripts/run_eval_suite.py --benchmark builds --dry-run
 uv run python scripts/run_eval_suite.py --benchmark builds --limit 1
-uv run python scripts/run_eval_suite.py --benchmark builds --label sft --model your-username/builds-sft --revision main --limit 1
+uv run python scripts/run_eval_suite.py --benchmark builds --label sft --model builds-sft --revision main --limit 1
 uv run python scripts/plot_results.py --benchmark builds --sft exports/builds/sft --output outputs/builds.png
 ```
 
@@ -60,7 +60,9 @@ In a sample of 250 structured answers requiring a judge, DeepSeek agreed with `g
 
 ### Run the suite
 
-After `hf auth login` and [controller setup](../data/README.md#deploy-a-controller), `--label sft` selects your account’s `SmolSwarm-9B-SFT` and pins its current commit for the entire run. For an organization, use the same `--namespace my-org` or `HF_NAMESPACE` as the deployed controller. Previews use `main` offline.
+After `hf auth login` and [controller setup](../data/README.md#deploy-a-controller), `--label sft` selects your account’s `SmolSwarm-9B-SFT` and pins its current commit for the entire run. No namespace settings are needed for your personal account. For a controller deployed with `deploy-job.sh --namespace my-org`, pass `--namespace my-org` to the suite. Bare names use that organization. An explicit ID such as `--model other-org/checkpoint --revision main` keeps its owner. Offline previews use `main` for the default SFT checkpoint and `your-username` for the default account.
+
+The team spec’s `bucket_id` defaults to `smol-swarm-evals`. Set it to `my-org/smol-swarm-evals` to change only the bucket owner. A benchmark’s optional `export` overrides the spec. Use a bucket name or ID for the standard `<benchmark>/<label>` layout, or a URL such as `hf://buckets/my-org/results/custom/path` to write under `custom/path/<label>`.
 
 The runner launches one swarm at a time. Each cell starts a GPU Job, so begin with `--limit 1`.
 

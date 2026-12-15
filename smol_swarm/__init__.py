@@ -1,7 +1,6 @@
 """Shared repository paths, Hub defaults and JSONL streams."""
 
 import json
-import os
 from pathlib import Path
 
 import yaml
@@ -12,14 +11,17 @@ BENCHMARKS = yaml.safe_load(MANIFEST.read_text())
 
 
 def namespace(dry_run=False):
-    """Resolve an explicit namespace or the token owner, offline for previews."""
-    if value := os.getenv("HF_NAMESPACE"):
-        return value
+    """Use the logged-in account, or an offline placeholder for previews."""
     if dry_run:
         return "your-username"
     from huggingface_hub import HfApi
 
     return HfApi().whoami()["name"]
+
+
+def hub_id(target, owner=None):
+    """Qualify bare Hub names without looking up the user for explicit IDs."""
+    return target if "/" in target else f"{owner or namespace()}/{target}"
 
 
 def rows(path):

@@ -1,9 +1,8 @@
 name: aops-math-team
 mode: team
-namespace: ${HF_NAMESPACE}
 compute:
   kind: hf-jobs
-bucket_id: ${HF_NAMESPACE}/smol-swarm-evals
+bucket_id: smol-swarm-evals
 model: Qwen/Qwen3.5-9B
 naming: consecutive-id
 inference:
@@ -34,7 +33,7 @@ selector:
   enabled: true
 resources:
   message_board:
-    space_id: ${HF_NAMESPACE}/${BOARD_SPACE}
+    space_id: ${BOARD_SPACE}
     private: false
     channels: [general]
     wake: [mention, thread, channel]

@@ -31,11 +31,11 @@ logging_strategy: steps
 logging_steps: 1
 report_to: [trackio]
 project: sft
-trackio_space_id: ${HF_NAMESPACE}/smol-swarms-experiments
+trackio_space_id: smol-swarms-experiments
 trackio_static_space_id: false
 run_name: SmolSwarm-9B-SFT
 output_dir: outputs/SmolSwarm-9B-SFT
-hub_model_id: ${HF_NAMESPACE}/SmolSwarm-9B-SFT
+hub_model_id: SmolSwarm-9B-SFT
 hub_private_repo: false
 push_to_hub: true
 hub_strategy: end
