@@ -24,6 +24,10 @@ def hub_id(target, owner=None):
     return target if "/" in target else f"{owner or namespace()}/{target}"
 
 
+def model_id_or_path(target, owner=None):
+    return target if Path(target).exists() else hub_id(target, owner)
+
+
 def rows(path):
     with Path(path).open() as stream:
         for line in stream:

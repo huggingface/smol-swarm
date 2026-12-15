@@ -245,7 +245,9 @@ def test_generation_defaults(monkeypatch, tmp_path, options, owner):
     monkeypatch.setattr(run, "run_cell", Mock())
     problems = tmp_path / "problems.jsonl"
     write_rows(problems, [PROBLEM])
-    monkeypatch.setattr(sys, "argv", ["run.py", "--problems", str(problems), *options])
+    monkeypatch.setattr(
+        sys, "argv", ["run.py", "--problems", str(problems), "--output", str(tmp_path), *options]
+    )
     run.main()
     api.create_repo.assert_called_once_with(
         f"{owner}/smol-swarm-tasks", repo_type="dataset", private=False, exist_ok=True
@@ -331,14 +333,27 @@ def test_training_template_and_mask(trace, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("dataset", ["a/b/c", "org/", "/x"])
+def test_invalid_dataset_before_write(tmp_path, monkeypatch, dataset, capsys):
+    output = tmp_path / "chat"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["to_messages.py", "input", "--push", "--dataset", dataset, "--output", str(output)],
+    )
+    with pytest.raises(SystemExit, match="2"):
+        to_messages.main()
+    assert "--dataset" in capsys.readouterr().err
+    assert not output.exists()
+
+
 def test_empty_dataset(tmp_path, monkeypatch):
     source = tmp_path / "empty"
     source.touch()
     publish = Mock()
     monkeypatch.setattr(to_messages, "training_dataset", publish)
-    monkeypatch.setattr(
-        sys, "argv", ["to_messages.py", str(source), "--output", str(tmp_path / "chat"), "--push"]
-    )
+    args = ["to_messages.py", str(source), "--output", str(tmp_path / "chat")]
+    monkeypatch.setattr(sys, "argv", [*args, "--push", "--dataset", "org/data"])
     with pytest.raises(SystemExit, match="No training conversations"):
         to_messages.main()
     publish.assert_not_called()
@@ -529,6 +544,7 @@ def test_reference_grading(monkeypatch, tmp_path, mode):
         ("custom-traces", "my-org/custom-traces"),
         ("other-org/custom-traces", "other-org/custom-traces"),
         ("hf://buckets/other-org/custom-traces", "other-org/custom-traces"),
+        ("hf://buckets/other-org/custom-traces/", "other-org/custom-traces"),
     ],
 )
 def test_existing_task_repo(monkeypatch, tmp_path, bucket, expected):
@@ -583,7 +599,6 @@ def test_judge_startup(monkeypatch, tmp_path, capsys, probe_status):
 
     from data import grade
 
-    monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
     judge = Mock()
 
     def error(status):
@@ -622,7 +637,7 @@ def test_judge_startup(monkeypatch, tmp_path, capsys, probe_status):
     )
     if probe_status:
         with pytest.raises(
-            SystemExit, match=rf"^Judge probe failed for alice/model \(HTTP {probe_status}\)$"
+            SystemExit, match=rf"^Judge probe failed for model \(HTTP {probe_status}\)$"
         ):
             grade.main()
         retries = probe_status in {408, 429, 503}

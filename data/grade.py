@@ -20,7 +20,7 @@ from huggingface_hub import InferenceClient
 from legion.export import trial_order
 from legion.harbor.spec import SpecLimits
 
-from smol_swarm import hub_id, rows
+from smol_swarm import rows
 from smol_swarm.messages import context
 
 logger = logging.getLogger(__name__)
@@ -286,7 +286,6 @@ def main():
         parser.error("--min-reward must be finite and positive")
     judge = None
     if args.judge:
-        args.judge = hub_id(args.judge)
         judge = InferenceClient(model=args.judge, timeout=120)
         # The router can return 400 for an unsupported model as well as for a bad row.
         # Check the model with a fixed input before accepting any row-specific failures.

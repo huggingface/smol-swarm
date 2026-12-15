@@ -184,6 +184,8 @@ def test_runtime_separate_from_exports(hub, monkeypatch):
     assert jobs.runtime_bucket("alice") == "alice/jobs-artifacts"
     monkeypatch.setenv("LEGION_STATE_BUCKET", "jobs-artifacts")
     assert jobs.runtime_bucket("alice") == "alice/jobs-artifacts"
+    monkeypatch.setenv("LEGION_STATE_BUCKET", "hf://buckets/alice/jobs-artifacts/")
+    assert jobs.runtime_bucket("org") == "alice/jobs-artifacts"
     monkeypatch.setenv("LEGION_STATE_BUCKET", "alice/public")
     with pytest.raises(ValueError, match="credentials"):
         jobs.runtime_bucket("alice")
@@ -882,7 +884,7 @@ def test_controller_cleanup_error_preserves_export(
         ("results", "my-org/results/example"),
         ("other-org/results", "other-org/results/example"),
         ("hf://buckets/other-org/results", "other-org/results/example"),
-        ("hf://buckets/other-org/results/custom/path", "other-org/results/custom/path"),
+        ("hf://buckets/other-org/results/custom/path/", "other-org/results/custom/path"),
         (None, "spec-owner/results/example"),
     ],
 )
@@ -894,6 +896,7 @@ def test_preview_targets(tmp_path, capsys, monkeypatch, target, expected):
     monkeypatch.setattr(suite.HfApi, "whoami", Mock(side_effect=AssertionError))
     spec = load_spec_yaml((ROOT / "evaluation/specs/smallmath.yaml").read_text())
     spec["bucket_id"] = "spec-owner/results"
+    spec["team_file"] = str(ROOT / "evaluation/specs/team.md")
     (tmp_path / "team.yaml").write_text(yaml.safe_dump(spec))
     bench = {"spec": "team.yaml", "repo": "problems", "revision": "v1", "tasks": ["build"]}
     if target:

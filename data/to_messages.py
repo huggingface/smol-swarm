@@ -5,6 +5,8 @@ import hashlib
 from pathlib import Path
 
 from datasets import Dataset, Features, Json, List
+from huggingface_hub.errors import HFValidationError
+from huggingface_hub.utils import validate_repo_id
 
 from smol_swarm import hub_id, rows, write_rows
 from smol_swarm.messages import training_example
@@ -37,6 +39,12 @@ def main():
     args = parser.parse_args()
     if not args.dataset.strip() or not args.config.strip():
         parser.error("Supply a dataset name and a nonempty config")
+    if args.push:
+        args.dataset = hub_id(args.dataset)
+        try:
+            validate_repo_id(args.dataset)
+        except HFValidationError as error:
+            parser.error(f"--dataset: {error}")
     write_rows(args.output, convert(args.input))
     if not args.output.stat().st_size:
         raise SystemExit(
@@ -44,7 +52,7 @@ def main():
         )
     if args.push:
         training_dataset(args.output).push_to_hub(
-            hub_id(args.dataset),
+            args.dataset,
             config_name=args.config,
             split="train",
             private=False,

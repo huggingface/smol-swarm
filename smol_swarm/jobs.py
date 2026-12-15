@@ -19,6 +19,7 @@ from filelock import FileLock, Timeout
 from huggingface_hub import HfApi
 from huggingface_hub.errors import BucketNotFoundError
 from legion import export, voting
+from legion.buckets import validate_bucket_id
 from legion.client import Client, ClientError
 from legion.harbor.spec import Agents, Spec, compile_spec
 
@@ -27,18 +28,41 @@ from smol_swarm import hub_id, rows
 logger = logging.getLogger(__name__)
 
 
-def resolve_targets(cell, owner):
-    """Qualify Hub targets before Legion validates the task and compiles the cell."""
+def resolve_bucket(target, owner, *, prefix=None):
+    """Resolve a bucket ID or URL. Only evaluation exports accept a path prefix."""
+    if target.startswith("hf://buckets/"):
+        parts = target.removeprefix("hf://buckets/").rstrip("/").split("/", 2)
+        if len(parts) < 2:
+            raise ValueError("Expected hf://buckets/owner/name")
+        target = "/".join(parts[:2])
+        if len(parts) == 3:
+            if prefix is None:
+                raise ValueError("Expected a bucket without a path prefix")
+            prefix = parts[2]
+    return validate_bucket_id(hub_id(target, owner)), prefix
+
+
+def resolve_targets(cell, owner, *, export_prefix=None):
+    """Qualify Hub targets before Legion validation and return the export prefix."""
     cell["namespace"] = owner
     cell["task"]["repo"] = hub_id(cell["task"]["repo"], owner)
-    cell["bucket_id"] = hub_id(cell["bucket_id"].removeprefix("hf://buckets/"), owner)
+    cell["bucket_id"], prefix = resolve_bucket(cell["bucket_id"], owner, prefix=export_prefix)
     roles = cell.get("agents", {}).get("roles") or {}
-    for block in [cell, *roles.values()]:
-        if block.get("model"):
-            block["model"] = hub_id(block["model"], owner)
+    # Resolve roles before the shared model. A role can change endpoints but inherit the name.
+    for block in [*roles.values(), cell]:
+        inference = block.get("inference")
+        model = block.get("model")
+        if inference is None:
+            inference = cell.get("inference") or {}
+        else:
+            model = model or cell.get("model")
+        if model:
+            # Legion defaults to hf_router. Only external URLs use arbitrary served names.
+            block["model"] = model if inference.get("urls") else hub_id(model, owner)
     board = (cell.get("resources") or {}).get("message_board") or {}
     if board.get("space_id"):
         board["space_id"] = hub_id(board["space_id"], owner)
+    return prefix
 
 
 def resolve_paths(cell, path):
@@ -101,7 +125,7 @@ def wait_for_trials(client, name, deadline):
 
 def runtime_bucket(owner):
     """Keep controller credentials and raw worker state out of published exports."""
-    bucket = hub_id(os.getenv("LEGION_STATE_BUCKET") or "jobs-artifacts", owner)
+    bucket, _ = resolve_bucket(os.getenv("LEGION_STATE_BUCKET") or "jobs-artifacts", owner)
     if not HfApi().bucket_info(bucket).private:
         raise ValueError("Legion credentials require access-controlled runtime storage")
     return bucket

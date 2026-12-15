@@ -12,7 +12,7 @@ from transformers import AutoProcessor, AutoTokenizer, TrainerCallback
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5GatedDeltaNet
 from trl import SFTConfig, SFTTrainer
 
-from smol_swarm import ROOT, hub_id, namespace
+from smol_swarm import ROOT, hub_id, model_id_or_path, namespace
 from smol_swarm.templates import set_training_template
 
 RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config.yaml"
@@ -20,11 +20,15 @@ RECIPE = ROOT / "recipes/SmolSwarm-9B/sft/config.yaml"
 
 def load_config(path, owner):
     values = yaml.safe_load(path.read_text())
-    # model_name_or_path belongs to TRL's ModelConfig, not SFTConfig.
-    for field in ("model_name_or_path", "hub_model_id", "trackio_space_id"):
+    if "trackio" in (values.get("report_to") or []):
+        values.setdefault("trackio_space_id", "smol-swarms-experiments")
+    for field in ("hub_model_id", "trackio_space_id"):
         if values.get(field):
             values[field] = hub_id(values[field], owner)
+    # model_name_or_path belongs to TRL's ModelConfig, not SFTConfig.
     model = values.pop("model_name_or_path", None)
+    if model:
+        model = model_id_or_path(model, owner)
     return model, SFTConfig(**values)
 
 
@@ -109,7 +113,7 @@ def main():
     owner = args.namespace or namespace()
     model, config = load_config(args.config, owner)
     if args.model:
-        args.model = hub_id(args.model, owner)
+        args.model = model_id_or_path(args.model, owner)
         if args.model != model and not args.model_revision:
             parser.error("Supply --model-revision for a custom --model")
         model = args.model

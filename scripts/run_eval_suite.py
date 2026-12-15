@@ -83,18 +83,8 @@ def evaluate(args, name, owner):
         "revision", base["inference"].get("revision")
     )
     base["task"].update(repo=bench["repo"], revision=bench["revision"])
-    # A manifest URL may already include a custom export prefix.
-    target = bench.get("export", base.get("bucket_id", "smol-swarm-evals"))
-    prefix = name
-    if target.startswith("hf://buckets/"):
-        parts = target.removeprefix("hf://buckets/").rstrip("/").split("/", 2)
-        if len(parts) < 2:
-            raise ValueError("Expected hf://buckets/owner/name")
-        target = "/".join(parts[:2])
-        if len(parts) == 3:
-            prefix = parts[2]
-    base["bucket_id"] = target
-    resolve_targets(base, owner)
+    base["bucket_id"] = bench.get("export", base.get("bucket_id", "smol-swarm-evals"))
+    prefix = resolve_targets(base, owner, export_prefix=name)
     bench["repo"] = base["task"]["repo"]
     destination = f"{bucket_url(base['bucket_id'])}/{prefix}/{args.label}"
     count = agent_count(base)

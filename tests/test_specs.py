@@ -77,6 +77,36 @@ def test_legion(path, tmp_path):
     assert actual.types["agent"].replicas == 4
 
 
+def test_endpoint_model_names():
+    cell = load_spec_yaml((GEN / "team.yaml").read_text())
+    cell["model"] = "gpt-4o"
+    cell["inference"] = {"urls": ["https://api.openai.com/v1"]}
+    roles = {
+        "hosted": {"model": "served-name"},
+        "router": {"model": "chat", "inference": {"hf_router": {}}},
+        "worker": {"model": "agent", "inference": {"hf_jobs": {"flavor": "h200"}}},
+    }
+    cell["agents"] = {"roles": roles}
+    resolve_targets(cell, "alice")
+    assert cell["model"] == "gpt-4o"
+    assert roles["hosted"]["model"] == "served-name"
+    assert roles["router"]["model"] == "alice/chat"
+    assert roles["worker"]["model"] == "alice/agent"
+
+    cell["inference"] = {"hf_jobs": {"flavor": "h200"}}
+    roles["hosted"] = {"inference": {"urls": ["https://api.openai.com/v1"]}}
+    resolve_targets(cell, "alice")
+    assert cell["model"] == "alice/gpt-4o"
+    assert roles["hosted"]["model"] == "gpt-4o"
+
+
+def test_invalid_trace_bucket():
+    cell = load_spec_yaml((GEN / "team.yaml").read_text())
+    cell["bucket_id"] = "hf://buckets/name"
+    with pytest.raises(ValueError, match="owner/name"):
+        resolve_targets(cell, "alice")
+
+
 def test_accelerate_and_sft(monkeypatch, tmp_path):
     path = ROOT / "recipes/accelerate_configs/fsdp2.yaml"
     parser = launch_command_parser()
@@ -362,6 +392,16 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
     assert events.mock_calls == expected
 
 
+def test_local_model_and_default_trackio(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ckpt").mkdir()
+    path = tmp_path / "local.yaml"
+    path.write_text("model_name_or_path: ckpt\nreport_to: trackio\nuse_cpu: true\n")
+    model, config = load_config(path, "org")
+    assert model == "ckpt"
+    assert config.trackio_space_id == "org/smol-swarms-experiments"
+
+
 @pytest.mark.parametrize(
     "options,expected",
     [
@@ -370,20 +410,16 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
         (["--dataset", "bob/builds"], "bob/builds"),
     ],
 )
-def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path, options, expected):
+@pytest.mark.parametrize("explicit", [True, False])
+def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path, options, expected, explicit):
     import sys
 
     from scripts import sft
 
     values = yaml.safe_load(RECIPE.read_text())
-    values.update(
-        model_name_or_path="model",
-        hub_model_id="bob/sft",
-        trackio_space_id="metrics/community",
-        use_cpu=True,
-        push_to_hub=False,
-        report_to=[],
-    )
+    values.update(model_name_or_path="model", use_cpu=True, push_to_hub=False)
+    if explicit:
+        values.update(hub_model_id="bob/sft", trackio_space_id="metrics/community")
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(values))
     monkeypatch.setattr(
@@ -400,8 +436,10 @@ def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path, options, expected):
     sft.main()
     assert sft.load_dataset.call_args.args[0] == expected
     config = sft.SFTTrainer.call_args.kwargs["args"]
-    assert config.hub_model_id == "bob/sft"
-    assert config.trackio_space_id == "metrics/community"
+    assert config.hub_model_id == ("bob/sft" if explicit else "org/SmolSwarm-9B-SFT")
+    assert config.trackio_space_id == (
+        "metrics/community" if explicit else "org/smol-swarms-experiments"
+    )
     sft.AutoTokenizer.from_pretrained.assert_called_once_with("org/model", revision="main")
     assert sft.SFTTrainer.call_args.kwargs["model"] == "org/model"
     assert sft.save_processor.call_args.args[0] == "org/model"

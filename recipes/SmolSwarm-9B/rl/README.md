@@ -5,9 +5,8 @@ This directory is reserved for the upcoming AGRPO recipe. Start with the
 
 Use the same public Trackio Space as supervised training, with a separate
 project for reinforcement learning. The bare Space name uses your personal
-account after login. For an organization, pass `--namespace my-org` to the
-SFT launcher or set `trackio_space_id: my-org/smol-swarms-experiments`
-to direct only metrics there. An explicit Space ID takes precedence.
+account after login. To log RL metrics to an organization's Space, set
+`trackio_space_id: my-org/smol-swarms-experiments`.
 
 ```yaml
 report_to: [trackio]
