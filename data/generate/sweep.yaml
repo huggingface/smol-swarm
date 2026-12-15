@@ -2,13 +2,16 @@
 spec: team.yaml
 overrides:
   bucket_id: ${HF_NAMESPACE}/smol-swarm-traces
-  # Answer-file prompts for the SmolSwarm-9B worked example.
+  # Exact SmolSwarm-9B (v03.01) answer-file team instructions and wake-up prompts.
+  team_file: team.md
   loop:
     prompt: >-
-      Read the board, post your plan, and check a teammate's solution independently.
-      Share evidence and disagreements. Write your final answer to /app/answer.txt.
+      Read the board first; if you haven't posted, post a one-line plan. Before you agree
+      with a result, check it another way or say "not checked". If a teammate posted a
+      different answer, test it or name the wrong step. Continue until /app/answer.txt
+      holds your final answer, then stop.
     final:
-      prompt: Leave just your final answer in /app/answer.txt and stop.
+      prompt: "Wrap up now: make sure /app/answer.txt holds just your final answer (the value only), then stop."
 matrix:
   problem:
     first:

@@ -28,6 +28,7 @@ task:
   selector: smallmath-0015
 agents:
   count: 4
+team_file: ../../data/generate/team.md
 selector:
   enabled: true
 resources:
@@ -36,6 +37,11 @@ resources:
     private: false
     channels: [general]
     wake: [mention, thread, channel]
+    rules:
+      max_len: 4000
+      min_post_gap: 5s
+      max_posts: 40
+      max_channels: 1
 tools: [message_board.post, message_board.read, message_board.wait]
 environment:
   backend: hf-sandbox
@@ -44,8 +50,10 @@ workers:
   turn_timeout: 6m
 loop:
   prompt: >-
-    Read the board, post your plan, and check a teammate's solution independently.
-    Share evidence and disagreements. Write your final answer to /app/answer.txt.
+    Read the board first; if you haven't posted, post a one-line plan. Before you agree
+    with a result, check it another way or say "not checked". If a teammate posted a
+    different answer, test it or name the wrong step. Continue until /app/answer.txt
+    holds your final answer, then stop.
   every: 24h
   notices: true
   "on": [message_board.channel, message_board.mention, message_board.thread]
@@ -60,7 +68,7 @@ loop:
     agent_output_tokens: 49152
   final:
     agent_output_tokens: 2048
-    prompt: Leave just your final answer in /app/answer.txt and stop.
+    prompt: "Wrap up now: make sure /app/answer.txt holds just your final answer (the value only), then stop."
 limits:
   run_timeout_seconds: 2400
   agent_max_turns: 60

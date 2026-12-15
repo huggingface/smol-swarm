@@ -472,10 +472,17 @@ def test_json_conversation_columns():
 
 def test_example_train_and_eval_prompts_match():
     [(cell, _)] = plan(["example"], "alice", "d" * 40)
-    train = Spec.model_validate(cell).loop
+    train_spec = Spec.model_validate(cell)
+    train = train_spec.loop
+    expected_team_md = (GEN / "team.md").resolve()
+    assert train_spec.team_file is not None
+    assert (GEN / train_spec.team_file).resolve() == expected_team_md
     for name in ("aops-math", "smallmath"):
-        evaluation = Spec.load(EVAL / f"{name}.yaml", env=ENV).loop
+        eval_spec = Spec.load(EVAL / f"{name}.yaml", env=ENV)
+        evaluation = eval_spec.loop
         assert train.prompt == evaluation.prompt
         assert train.final.prompt == evaluation.final.prompt
+        assert eval_spec.team_file is not None
+        assert (EVAL / eval_spec.team_file).resolve() == expected_team_md
     generic = Spec.load(GEN / "team.yaml", env=ENV).loop
     assert "answer.txt" not in generic.prompt + generic.final.prompt
