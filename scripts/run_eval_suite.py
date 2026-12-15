@@ -7,13 +7,21 @@ from pathlib import Path
 
 from huggingface_hub import HfApi
 from huggingface_hub.errors import RepositoryNotFoundError
+from legion.buckets import bucket_url
 from legion.harbor.spec import substitute
 from legion.models import load_spec_yaml
 from legion.sweep import _match_cell_tokens, _team_token_budgets
 
-from smol_swarm import MANIFEST, namespace
+from smol_swarm import MANIFEST, hub_id, namespace
 from smol_swarm.benchmarks import check_task, manifest, selectors
-from smol_swarm.jobs import agent_count, resolve_paths, run_cell, validate, validate_eval_team
+from smol_swarm.jobs import (
+    agent_count,
+    resolve_paths,
+    resolve_targets,
+    run_cell,
+    validate,
+    validate_eval_team,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +72,7 @@ def make_arm(team, mode, evidence=None, *, benchmark=None):
 def evaluate(args, name, owner):
     path = getattr(args, "benchmarks", MANIFEST)
     config = manifest(path)
-    env = {"HF_NAMESPACE": owner, "BOARD_SPACE": "smol-preview"}
+    env = {"BOARD_SPACE": "smol-preview"}
     bench = substitute(config["benchmarks"][name], env)
     spec = path.parent / bench.get("spec", f"specs/{name}.yaml")
     base = substitute(load_spec_yaml(spec.read_text()), env)
@@ -75,6 +83,10 @@ def evaluate(args, name, owner):
         "revision", base["inference"].get("revision")
     )
     base["task"].update(repo=bench["repo"], revision=bench["revision"])
+    base["bucket_id"] = bench.get("export", base.get("bucket_id", "smol-swarm-evals"))
+    prefix = resolve_targets(base, owner, export_prefix=name)
+    bench["repo"] = base["task"]["repo"]
+    destination = f"{bucket_url(base['bucket_id'])}/{prefix}/{args.label}"
     count = agent_count(base)
     if not base.get("loop"):
         raise ValueError(f"{name} needs a shared loop for parallel and serial controls")
@@ -82,13 +94,6 @@ def evaluate(args, name, owner):
         tasks = [base["task"]["selector"]]
     else:
         tasks = selectors(bench)[: 1 if args.dry_run else args.limit]
-    destination = (
-        bench.get("export", f"hf://buckets/{owner}/smol-swarm-evals/{name}") + "/" + args.label
-    )
-    if not destination.startswith(f"hf://buckets/{owner}/"):
-        raise ValueError("Export must use HF_NAMESPACE")
-    base["namespace"] = owner
-    base["bucket_id"] = "/".join(destination.removeprefix("hf://buckets/").split("/")[:2])
     print(f"{name} | {base['model']}@{base['inference']['revision']} | {destination}")
     budgets = {}
     for mode in ("team", "parallel", "serial"):
@@ -151,7 +156,7 @@ def main():
         parser.error("--limit must be positive")
     owner = args.namespace or namespace(args.dry_run)
     if args.label == "sft" and not args.model:
-        args.model = f"{owner}/SmolSwarm-9B-SFT"
+        args.model = hub_id("SmolSwarm-9B-SFT", owner)
         # Pin one checkpoint across every arm and benchmark in this run.
         try:
             args.revision = "main" if args.dry_run else HfApi().model_info(args.model).sha

@@ -29,9 +29,10 @@ def team():
     path = ROOT / "evaluation/specs/smallmath.yaml"
     cell = substitute(
         load_spec_yaml(path.read_text()),
-        {"BOARD_SPACE": "test", "HF_NAMESPACE": "alice"},
+        {"BOARD_SPACE": "test"},
     )
     jobs.resolve_paths(cell, path)
+    jobs.resolve_targets(cell, "alice")
     return cell
 
 
@@ -181,6 +182,10 @@ def hub(monkeypatch):
 
 def test_runtime_separate_from_exports(hub, monkeypatch):
     assert jobs.runtime_bucket("alice") == "alice/jobs-artifacts"
+    monkeypatch.setenv("LEGION_STATE_BUCKET", "jobs-artifacts")
+    assert jobs.runtime_bucket("alice") == "alice/jobs-artifacts"
+    monkeypatch.setenv("LEGION_STATE_BUCKET", "hf://buckets/alice/jobs-artifacts/")
+    assert jobs.runtime_bucket("org") == "alice/jobs-artifacts"
     monkeypatch.setenv("LEGION_STATE_BUCKET", "alice/public")
     with pytest.raises(ValueError, match="credentials"):
         jobs.runtime_bucket("alice")
@@ -210,20 +215,17 @@ def test_release_on_error(monkeypatch, team, tmp_path, hub, caplog):
 
 
 def test_namespace(monkeypatch):
-    monkeypatch.delenv("HF_NAMESPACE", raising=False)
     whoami = Mock(return_value={"name": "alice"})
     monkeypatch.setattr("huggingface_hub.HfApi.whoami", whoami)
     assert smol_swarm.namespace(True) == "your-username"
     assert smol_swarm.namespace() == "alice"
-    monkeypatch.setenv("HF_NAMESPACE", "me")
-    assert smol_swarm.namespace() == "me"
     whoami.assert_called_once_with()
 
 
 def test_sft_checkpoint(monkeypatch, capsys):
     import sys
 
-    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr(suite.HfApi, "whoami", Mock(side_effect=AssertionError))
     lookup = Mock(return_value=SimpleNamespace(sha="a" * 40))
     monkeypatch.setattr(suite.HfApi, "model_info", lookup)
     options = ["run_eval_suite.py", "--label", "sft", "--namespace", "org"]
@@ -286,7 +288,10 @@ def test_both_figures(tmp_path):
         render(frame, frame[frame.task != "problem-0"], tmp_path / "fail.png", "Fixture")
 
 
-def test_export_uses_controller_metadata(monkeypatch, team, tmp_path, hub):
+@pytest.mark.parametrize("owner", ["alice", "other-org"])
+def test_export_uses_controller_metadata(monkeypatch, team, tmp_path, hub, owner):
+    team["bucket_id"] = f"{owner}/smol-swarm-evals"
+    team["resources"]["message_board"]["space_id"] = f"{owner}/preview"
     client = Mock()
     client.swarms.return_value = []
     monkeypatch.setenv("LEGION_URL", "https://test--7860.hf.jobs")
@@ -310,16 +315,18 @@ def test_export_uses_controller_metadata(monkeypatch, team, tmp_path, hub):
 
     hub.get_space_variables.side_effect = variables
     monkeypatch.setattr(jobs.export, "export", exporter)
-    destination = "hf://buckets/alice/smol-swarm-evals/smallmath/base"
+    destination = f"hf://buckets/{owner}/smol-swarm-evals/smallmath/base"
     jobs.run_cell(team, tmp_path / "out", destination)
     hub.create_bucket.assert_called_once_with(
-        "alice/smol-swarm-evals", visibility="public", exist_ok=True
+        f"{owner}/smol-swarm-evals", visibility="public", exist_ok=True
     )
     assert exporter.call_args.args[0][0].spec == {"mode": "team"}
     assert shell.call_args_list[0].args[0][:2] == ["legion", "launch"]
     assert shell.call_args.args[0][:3] == ["hf", "buckets", "sync"]
     assert shell.call_args.args[0][-1] == destination
     board = hub.repo_exists.call_args.args[0]
+    assert board.startswith(f"{owner}/smol-")
+    hub.bucket_info.assert_any_call("alice/jobs-artifacts")
     hub.delete_repo.assert_called_once_with(board, repo_type="space")
     hub.delete_bucket.assert_called_once_with(board + "-bucket")
 
@@ -587,7 +594,7 @@ def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector, vote):
     from scripts import plot_results
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
     team["agents"]["count"] = team["workers"]["agents_per_worker"] = 2
     team["loop"]["while"]["agent_output_tokens"] = 6000
     if not selector:
@@ -869,3 +876,50 @@ def test_controller_cleanup_error_preserves_export(
         client.delete.assert_called_once_with(name)
         assert client.swarms.call_count == 5
         assert sleep.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "target,expected",
+    [
+        ("results", "my-org/results/example"),
+        ("other-org/results", "other-org/results/example"),
+        ("hf://buckets/other-org/results", "other-org/results/example"),
+        ("hf://buckets/other-org/results/custom/path/", "other-org/results/custom/path"),
+        (None, "spec-owner/results/example"),
+    ],
+)
+def test_preview_targets(tmp_path, capsys, monkeypatch, target, expected):
+    import sys
+
+    import yaml
+
+    monkeypatch.setattr(suite.HfApi, "whoami", Mock(side_effect=AssertionError))
+    spec = load_spec_yaml((ROOT / "evaluation/specs/smallmath.yaml").read_text())
+    spec["bucket_id"] = "spec-owner/results"
+    spec["team_file"] = str(ROOT / "evaluation/specs/team.md")
+    (tmp_path / "team.yaml").write_text(yaml.safe_dump(spec))
+    bench = {"spec": "team.yaml", "repo": "problems", "revision": "v1", "tasks": ["build"]}
+    if target:
+        bench["export"] = target
+    path = tmp_path / "manifest.yaml"
+    path.write_text(yaml.safe_dump({"benchmarks": {"example": bench}}))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_eval_suite.py",
+            "--dry-run",
+            "--namespace",
+            "my-org",
+            "--benchmarks",
+            str(path),
+            "--model",
+            "checkpoint",
+            "--revision",
+            "v2",
+        ],
+    )
+    suite.main()
+    out = capsys.readouterr().out
+    assert f"my-org/checkpoint@v2 | hf://buckets/{expected}/base" in out
+    assert "my-org/problems@v1" in out

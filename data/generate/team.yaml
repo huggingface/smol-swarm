@@ -1,9 +1,8 @@
 name: training-team
 mode: team
-namespace: ${HF_NAMESPACE}
 compute:
   kind: hf-jobs
-bucket_id: ${HF_NAMESPACE}/smol-swarm-traces
+bucket_id: smol-swarm-traces
 model: Qwen/Qwen3.5-9B
 naming: consecutive-id
 inference:
@@ -23,7 +22,7 @@ inference:
   top_k: 40
   context_window: 262144
 task:
-  repo: ${HF_NAMESPACE}/smol-swarm-tasks
+  repo: smol-swarm-tasks
   revision: ${TRAIN_REVISION}
   selector: train-001
 agents:
@@ -32,7 +31,7 @@ selector:
   enabled: true
 resources:
   message_board:
-    space_id: ${HF_NAMESPACE}/${BOARD_SPACE}
+    space_id: ${BOARD_SPACE}
     private: false
     channels: [general]
     wake: [mention, thread, channel]

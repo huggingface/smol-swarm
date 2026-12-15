@@ -5,8 +5,10 @@ import hashlib
 from pathlib import Path
 
 from datasets import Dataset, Features, Json, List
+from huggingface_hub.errors import HFValidationError
+from huggingface_hub.utils import validate_repo_id
 
-from smol_swarm import namespace, rows, write_rows
+from smol_swarm import hub_id, rows, write_rows
 from smol_swarm.messages import training_example
 
 
@@ -32,14 +34,17 @@ def main():
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--push", action="store_true")
-    parser.add_argument(
-        "--dataset", default="smol-swarm-sft", help="Dataset name without a namespace"
-    )
+    parser.add_argument("--dataset", default="smol-swarm-sft", help="Dataset name or owner/name")
     parser.add_argument("--config", default="clean_relaxed_collab", help="Dataset configuration")
-    parser.add_argument("--namespace", help="Hub account or organization for artifacts")
     args = parser.parse_args()
-    if "/" in args.dataset or not args.dataset.strip() or not args.config.strip():
-        parser.error("Supply a dataset name without a namespace and a nonempty config")
+    if not args.dataset.strip() or not args.config.strip():
+        parser.error("Supply a dataset name and a nonempty config")
+    if args.push:
+        args.dataset = hub_id(args.dataset)
+        try:
+            validate_repo_id(args.dataset)
+        except HFValidationError as error:
+            parser.error(f"--dataset: {error}")
     write_rows(args.output, convert(args.input))
     if not args.output.stat().st_size:
         raise SystemExit(
@@ -47,7 +52,7 @@ def main():
         )
     if args.push:
         training_dataset(args.output).push_to_hub(
-            f"{args.namespace or namespace()}/{args.dataset}",
+            args.dataset,
             config_name=args.config,
             split="train",
             private=False,

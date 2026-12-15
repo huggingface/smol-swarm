@@ -11,7 +11,7 @@ import tree_sitter_bash
 from jinja2 import TemplateError
 from tree_sitter import Language, Parser, Query, QueryCursor
 
-from smol_swarm import BENCHMARKS, rows, write_rows
+from smol_swarm import BENCHMARKS, model_id_or_path, rows, write_rows
 from smol_swarm.messages import defaults, text, training_example
 
 MAX_LENGTH = 131072
@@ -161,7 +161,7 @@ def encoder(model=BENCHMARKS["model"], revision=BENCHMARKS["revision"]):
 
     from smol_swarm.templates import set_training_template
 
-    tokenizer = AutoTokenizer.from_pretrained(model, revision=revision)
+    tokenizer = AutoTokenizer.from_pretrained(model_id_or_path(model), revision=revision)
     set_training_template(tokenizer)
     return lambda chat, tools: tokenizer.apply_chat_template(
         chat,

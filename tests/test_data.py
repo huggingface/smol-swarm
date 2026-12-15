@@ -237,19 +237,34 @@ def test_conversation_roundtrip(tmp_path, trace):
 
 
 @pytest.mark.parametrize("options,owner", [([], "alice"), (["--namespace", "org"], "org")])
-def test_dataset_defaults(monkeypatch, tmp_path, trace, options, owner):
-    monkeypatch.setenv("HF_NAMESPACE", "alice")
+def test_generation_defaults(monkeypatch, tmp_path, options, owner):
+    monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
     api = Mock()
     api.upload_folder.return_value.oid = "d" * 40
     monkeypatch.setattr(run, "HfApi", lambda: api)
     monkeypatch.setattr(run, "run_cell", Mock())
     problems = tmp_path / "problems.jsonl"
     write_rows(problems, [PROBLEM])
-    monkeypatch.setattr(sys, "argv", ["run.py", "--problems", str(problems), *options])
+    monkeypatch.setattr(
+        sys, "argv", ["run.py", "--problems", str(problems), "--output", str(tmp_path), *options]
+    )
     run.main()
     api.create_repo.assert_called_once_with(
         f"{owner}/smol-swarm-tasks", repo_type="dataset", private=False, exist_ok=True
     )
+    cell = run.run_cell.call_args.args[0]
+    assert cell["namespace"] == owner
+    assert cell["task"]["repo"] == f"{owner}/smol-swarm-tasks"
+    assert cell["bucket_id"] == f"{owner}/smol-swarm-traces"
+    assert cell["resources"]["message_board"]["space_id"] == f"{owner}/smol-preview"
+
+
+@pytest.mark.parametrize(
+    "options,owner", [([], "alice"), (["--dataset", "org/smol-swarm-sft"], "org")]
+)
+def test_dataset_defaults(monkeypatch, tmp_path, trace, options, owner):
+    whoami = Mock(return_value={"name": "alice"})
+    monkeypatch.setattr("huggingface_hub.HfApi.whoami", whoami)
     source = tmp_path / "input.jsonl"
     write_rows(source, [trace])
     dataset = Mock()
@@ -267,6 +282,7 @@ def test_dataset_defaults(monkeypatch, tmp_path, trace, options, owner):
         ],
     )
     to_messages.main()
+    assert whoami.call_count == (0 if options else 1)
     dataset.push_to_hub.assert_called_once_with(
         f"{owner}/smol-swarm-sft", config_name="clean_relaxed_collab", split="train", private=False
     )
@@ -317,21 +333,34 @@ def test_training_template_and_mask(trace, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("dataset", ["a/b/c", "org/", "/x"])
+def test_invalid_dataset_before_write(tmp_path, monkeypatch, dataset, capsys):
+    output = tmp_path / "chat"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["to_messages.py", "input", "--push", "--dataset", dataset, "--output", str(output)],
+    )
+    with pytest.raises(SystemExit, match="2"):
+        to_messages.main()
+    assert "--dataset" in capsys.readouterr().err
+    assert not output.exists()
+
+
 def test_empty_dataset(tmp_path, monkeypatch):
     source = tmp_path / "empty"
     source.touch()
     publish = Mock()
     monkeypatch.setattr(to_messages, "training_dataset", publish)
-    monkeypatch.setattr(
-        sys, "argv", ["to_messages.py", str(source), "--output", str(tmp_path / "chat"), "--push"]
-    )
+    args = ["to_messages.py", str(source), "--output", str(tmp_path / "chat")]
+    monkeypatch.setattr(sys, "argv", [*args, "--push", "--dataset", "org/data"])
     with pytest.raises(SystemExit, match="No training conversations"):
         to_messages.main()
     publish.assert_not_called()
 
 
 def test_generation_continues(tmp_path, monkeypatch):
-    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
     api = Mock()
     api.upload_folder.return_value.oid = "a" * 40
     monkeypatch.setattr(run, "HfApi", lambda: api)
@@ -509,35 +538,55 @@ def test_reference_grading(monkeypatch, tmp_path, mode):
     assert row["grader"] == "answer" and row["agent_correct"]
 
 
-def test_existing_task_repo(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "bucket,expected",
+    [
+        ("custom-traces", "my-org/custom-traces"),
+        ("other-org/custom-traces", "other-org/custom-traces"),
+        ("hf://buckets/other-org/custom-traces", "other-org/custom-traces"),
+        ("hf://buckets/other-org/custom-traces/", "other-org/custom-traces"),
+    ],
+)
+def test_existing_task_repo(monkeypatch, tmp_path, bucket, expected):
     import yaml
 
     team = yaml.safe_load((run.HERE / "team.yaml").read_text())
     team["task"] = {"repo": "bob/tools", "revision": "a" * 40, "selector": "example"}
     team["agents"]["count"] = team["workers"]["agents_per_worker"] = 2
     team["model"] = "bob/agent"
-    team["bucket_id"] = "${HF_NAMESPACE}/custom-traces"
+    team["bucket_id"] = bucket
     spec = tmp_path / "custom.yaml"
     spec.write_text(yaml.safe_dump(team))
     tasks = tmp_path / "tasks"
     tasks.write_text('build\n{"task":"lint"}\n')
-    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
     monkeypatch.setattr(run, "HfApi", Mock(side_effect=AssertionError))
     launch = Mock()
     monkeypatch.setattr(run, "run_cell", launch)
     monkeypatch.setattr(
         sys,
         "argv",
-        ["run.py", "--team", str(spec), "--tasks", str(tasks), "--output", str(tmp_path)],
+        [
+            "run.py",
+            "--team",
+            str(spec),
+            "--tasks",
+            str(tasks),
+            "--output",
+            str(tmp_path),
+            "--namespace",
+            "my-org",
+        ],
     )
     run.main()
     assert launch.call_count == 2
     cell, output, destination = launch.call_args.args
+    assert cell["bucket_id"] == expected and cell["namespace"] == "my-org"
     assert cell["model"] == "bob/agent" and cell["agents"]["count"] == 2
     assert cell["task"] == {**team["task"], "selector": "lint"}
     assert (
         output == tmp_path / "lint"
-        and destination == f"hf://buckets/alice/custom-traces/exports/{'a' * 40}/lint"
+        and destination == f"hf://buckets/{expected}/exports/{'a' * 40}/lint"
     )
     tasks.write_text("../bad")
     with pytest.raises(ValueError, match="Invalid task"):
@@ -656,7 +705,7 @@ def test_generation_input_errors(extra, message, tmp_path, monkeypatch, capsys):
 
 
 def test_custom_training_dataset(monkeypatch, tmp_path, trace):
-    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
     dataset = Mock()
     monkeypatch.setattr(to_messages, "training_dataset", lambda path: dataset)
     source = tmp_path / "input"
@@ -877,3 +926,29 @@ def test_board_failure_patterns_are_line_local():
     assert not clean_collab.board_failed('{"messages": [{"error": "quoted by teammate"}]}')
     assert clean_collab.board_failed('  {\n  "error": "failed"\n}  ')
     assert clean_collab.board_failed('notice\n  {"error": "failed"}\nfinished')
+
+
+@pytest.mark.parametrize("options,owner", [([], "your-username"), (["--namespace", "org"], "org")])
+def test_generation_preview(monkeypatch, tmp_path, capsys, options, owner):
+    monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(side_effect=AssertionError))
+    tasks = tmp_path / "tasks"
+    tasks.write_text("build")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run.py",
+            "--dry-run",
+            "--tasks",
+            str(tasks),
+            "--repo",
+            "builds",
+            "--revision",
+            "main",
+            *options,
+        ],
+    )
+    run.main()
+    output = capsys.readouterr().out
+    assert f"{owner}/builds@main" in output
+    assert f"hf://buckets/{owner}/smol-swarm-traces/exports/main/build" in output

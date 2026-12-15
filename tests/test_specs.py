@@ -9,7 +9,7 @@ import pytest
 import yaml
 from accelerate.commands.launch import _validate_launch_command, launch_command_parser
 from accelerate.utils.launch import prepare_multi_gpu_env
-from legion.harbor.spec import Spec, compile_spec
+from legion.harbor.spec import Spec, compile_spec, substitute
 from legion.harbor.tools.bundle import build_tool_bundle
 from legion.models import SwarmSpec, load_spec_yaml
 from legion.sweep import SweepConfig
@@ -20,10 +20,17 @@ from trl import SFTConfig
 from data.generate.run import plan
 from scripts.sft import RECIPE, load_config
 from smol_swarm import BENCHMARKS, ROOT
+from smol_swarm.jobs import resolve_targets
 
-ENV = {"HF_NAMESPACE": "alice", "BOARD_SPACE": "board", "TRAIN_REVISION": "d" * 40}
+ENV = {"BOARD_SPACE": "board", "TRAIN_REVISION": "d" * 40}
 GEN = ROOT / "data/generate"
 EVAL = ROOT / "evaluation/specs"
+
+
+def load_team(path):
+    cell = substitute(load_spec_yaml(path.read_text()), ENV)
+    resolve_targets(cell, "alice")
+    return Spec.load(path, data=cell)
 
 
 @pytest.mark.parametrize(
@@ -38,7 +45,7 @@ def test_legion(path, tmp_path):
         assert spec.task.selector == "example"
         assert config.spec == "team.yaml"
     else:
-        spec = Spec.load(path, env=ENV)
+        spec = load_team(path)
     if path.parent == EVAL:
         bench = BENCHMARKS["benchmarks"][path.stem]
         assert spec.task.repo == bench["repo"]
@@ -68,6 +75,36 @@ def test_legion(path, tmp_path):
     assert actual.inference.api_key_env == "HF_INFERENCE_TOKEN"
     assert actual.types["agent"].harbor.config["environment"]["backend"] == "hf-sandbox"
     assert actual.types["agent"].replicas == 4
+
+
+def test_endpoint_model_names():
+    cell = load_spec_yaml((GEN / "team.yaml").read_text())
+    cell["model"] = "gpt-4o"
+    cell["inference"] = {"urls": ["https://api.openai.com/v1"]}
+    roles = {
+        "hosted": {"model": "served-name"},
+        "router": {"model": "chat", "inference": {"hf_router": {}}},
+        "worker": {"model": "agent", "inference": {"hf_jobs": {"flavor": "h200"}}},
+    }
+    cell["agents"] = {"roles": roles}
+    resolve_targets(cell, "alice")
+    assert cell["model"] == "gpt-4o"
+    assert roles["hosted"]["model"] == "served-name"
+    assert roles["router"]["model"] == "alice/chat"
+    assert roles["worker"]["model"] == "alice/agent"
+
+    cell["inference"] = {"hf_jobs": {"flavor": "h200"}}
+    roles["hosted"] = {"inference": {"urls": ["https://api.openai.com/v1"]}}
+    resolve_targets(cell, "alice")
+    assert cell["model"] == "alice/gpt-4o"
+    assert roles["hosted"]["model"] == "gpt-4o"
+
+
+def test_invalid_trace_bucket():
+    cell = load_spec_yaml((GEN / "team.yaml").read_text())
+    cell["bucket_id"] = "hf://buckets/name"
+    with pytest.raises(ValueError, match="owner/name"):
+        resolve_targets(cell, "alice")
 
 
 def test_accelerate_and_sft(monkeypatch, tmp_path):
@@ -125,18 +162,22 @@ def test_accelerate_and_sft(monkeypatch, tmp_path):
     )
 
 
-def test_launcher_trackio(monkeypatch):
-    monkeypatch.setenv("HF_NAMESPACE", "alice")
-    output = subprocess.check_output([ROOT / "recipes/launch_sft.sh", "--dry-run"], text=True)
-    assert "--namespace alice" in output
-    assert "--env TRACKIO_SPACE_ID=alice/smol-swarms-experiments" in output
-    assert "--label project=sft" in output
-    assert "--model" not in output
+@pytest.mark.parametrize(
+    "options,owner",
+    [([], "your-username"), (["--namespace", "org"], "org"), (["--namespace=org"], "org")],
+)
+def test_launcher_namespace(monkeypatch, options, owner):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     output = subprocess.check_output(
-        [ROOT / "recipes/launch_sft.sh", "--dry-run", "--namespace", "org"], text=True
+        [ROOT / "recipes/launch_sft.sh", "--dry-run", *options, "--dataset", "other-org/train"],
+        text=True,
     )
-    assert "--namespace org" in output and "--env HF_NAMESPACE=org" in output
-    assert "--env TRACKIO_SPACE_ID=org/smol-swarms-experiments" in output
+    assert f"--namespace {owner} --label project=sft" in output
+    assert (
+        f"train recipes/accelerate_configs/fsdp2.yaml --namespace {owner} --dataset other-org/train"
+        in output
+    )
+    assert "TRACKIO_SPACE_ID=" not in output
 
 
 @pytest.mark.parametrize("rank", [0, 1])
@@ -287,7 +328,7 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
 
     from scripts import sft
 
-    monkeypatch.setenv("HF_NAMESPACE", "alice")
+    monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))
     monkeypatch.setattr(sft, "load_config", Mock(return_value=("alice/base", None)))
     monkeypatch.setattr(sys, "argv", ["sft.py", "--model", "alice/custom"])
     with pytest.raises(SystemExit):
@@ -351,16 +392,39 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
     assert events.mock_calls == expected
 
 
-def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path):
+def test_local_model_and_default_trackio(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ckpt").mkdir()
+    path = tmp_path / "local.yaml"
+    path.write_text("model_name_or_path: ckpt\nreport_to: trackio\nuse_cpu: true\n")
+    model, config = load_config(path, "org")
+    assert model == "ckpt"
+    assert config.trackio_space_id == "org/smol-swarms-experiments"
+
+
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ([], "org/smol-swarm-sft"),
+        (["--dataset", "builds"], "org/builds"),
+        (["--dataset", "bob/builds"], "bob/builds"),
+    ],
+)
+@pytest.mark.parametrize("explicit", [True, False])
+def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path, options, expected, explicit):
     import sys
 
     from scripts import sft
 
     values = yaml.safe_load(RECIPE.read_text())
-    values.update(model_name_or_path="org/model", use_cpu=True, push_to_hub=False, report_to=[])
+    values.update(model_name_or_path="model", use_cpu=True, push_to_hub=False)
+    if explicit:
+        values.update(hub_model_id="bob/sft", trackio_space_id="metrics/community")
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(values))
-    monkeypatch.setattr(sys, "argv", ["sft.py", "--config", str(path), "--namespace", "org"])
+    monkeypatch.setattr(
+        sys, "argv", ["sft.py", "--config", str(path), "--namespace", "org", *options]
+    )
     monkeypatch.setattr(sft, "load_dataset", Mock())
     monkeypatch.setattr(sft, "AutoTokenizer", Mock())
     monkeypatch.setattr(sft, "apply_training_template", Mock())
@@ -370,7 +434,12 @@ def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path):
     trainer.accelerator.state = SimpleNamespace()
     monkeypatch.setattr(sft, "SFTTrainer", Mock(return_value=trainer))
     sft.main()
-    assert sft.load_dataset.call_args.args[0] == "org/smol-swarm-sft"
+    assert sft.load_dataset.call_args.args[0] == expected
+    config = sft.SFTTrainer.call_args.kwargs["args"]
+    assert config.hub_model_id == ("bob/sft" if explicit else "org/SmolSwarm-9B-SFT")
+    assert config.trackio_space_id == (
+        "metrics/community" if explicit else "org/smol-swarms-experiments"
+    )
     sft.AutoTokenizer.from_pretrained.assert_called_once_with("org/model", revision="main")
     assert sft.SFTTrainer.call_args.kwargs["model"] == "org/model"
     assert sft.save_processor.call_args.args[0] == "org/model"
@@ -380,8 +449,7 @@ def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path):
         sft.main()
 
 
-def test_custom_launcher_paths(tmp_path, monkeypatch):
-    monkeypatch.setenv("HF_NAMESPACE", "alice")
+def test_custom_launcher_paths(tmp_path):
     config = tmp_path / "custom recipe.yaml"
     config.write_text("output_dir: custom\n")
     template = tmp_path / "my template.jinja"
@@ -478,11 +546,11 @@ def test_example_train_and_eval_prompts_match():
     assert train_spec.team_file is not None
     assert (GEN / train_spec.team_file).resolve() == expected_team_md
     for name in ("aops-math", "smallmath"):
-        eval_spec = Spec.load(EVAL / f"{name}.yaml", env=ENV)
+        eval_spec = load_team(EVAL / f"{name}.yaml")
         evaluation = eval_spec.loop
         assert train.prompt == evaluation.prompt
         assert train.final.prompt == evaluation.final.prompt
         assert eval_spec.team_file is not None
         assert (EVAL / eval_spec.team_file).read_text() == expected_team_md.read_text()
-    generic = Spec.load(GEN / "team.yaml", env=ENV).loop
+    generic = load_team(GEN / "team.yaml").loop
     assert "answer.txt" not in generic.prompt + generic.final.prompt

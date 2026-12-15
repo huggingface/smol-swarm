@@ -1,7 +1,5 @@
-# Legion bucket_id uses the bare ID for hf://buckets/${HF_NAMESPACE}/smol-swarm-traces
 spec: team.yaml
 overrides:
-  bucket_id: ${HF_NAMESPACE}/smol-swarm-traces
   # SmolSwarm-9B answer-file team instructions and wake-up prompts.
   team_file: team.md
   loop:
