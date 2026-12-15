@@ -61,7 +61,7 @@ Set `--model` and `--model-revision` to match your training tokenizer. Match `--
 
 Before generating traces, verify that your training prompts do not overlap the held-out tasks in [aops-math-bench@0cd05e07](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) or [SmallMath@8b3dbdfc](https://huggingface.co/datasets/HuggingFaceSwarms/SmallMath/tree/8b3dbdfcee4ab4ac5ae27e3c82086e68307c44a2). Compare problem text as well as IDs, including reformatted or paraphrased problems.
 
-If you have access to the private [HuggingFaceSwarms/aops-math-sft](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-sft/tree/cc72e5740b132ba67fc32cb530c8aae6e349b926) dataset, you can skip generation and use its `clean_relaxed_collab` configuration. The [worked example](../README.md#worked-example--smolswarm-9b) pins the pre-built conversations.
+If you have access to the private [HuggingFaceSwarms/FineSwarms-Math](https://huggingface.co/datasets/HuggingFaceSwarms/FineSwarms-Math) dataset, you can skip generation and use its `clean_relaxed_collab` configuration. The [worked example](../README.md#worked-example--smolswarm-9b) shows how to preview the training job.
 
 Start with the [quickstart commands](../README.md#1-generate-training-conversations). Each JSONL row contains a unique lowercase `task` slug (letters, digits and hyphens, starting with a letter, at most 31 characters), a `problem` string and a `reference` answer. Keep evaluation tasks separate. Choose fresh output paths for each run.
 

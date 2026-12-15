@@ -53,12 +53,12 @@ For an uncommitted or external Jinja template, pass `--chat-template path/to/cus
 
 ## Worked example · SmolSwarm-9B
 
-With access to the private [HuggingFaceSwarms/aops-math-sft](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-sft/tree/cc72e5740b132ba67fc32cb530c8aae6e349b926) dataset, you can skip trace generation and train directly on the pre-built `clean_relaxed_collab` configuration. The training script decodes the stored JSON conversations. This preview pins the dataset revision. Remove `--dry-run` to submit after checking your publication permissions.
+With access to the private [HuggingFaceSwarms/FineSwarms-Math](https://huggingface.co/datasets/HuggingFaceSwarms/FineSwarms-Math) dataset, you can skip trace generation and train directly on the pre-built `clean_relaxed_collab` configuration. The training script decodes the stored JSON conversations. This example uses the dataset’s `main` branch. Remove `--dry-run` to submit after checking your publication permissions.
 
 ```bash
 recipes/launch_sft.sh --dry-run \
-  --dataset HuggingFaceSwarms/aops-math-sft --dataset-config clean_relaxed_collab \
-  --dataset-revision cc72e5740b132ba67fc32cb530c8aae6e349b926
+  --dataset HuggingFaceSwarms/FineSwarms-Math \
+  --dataset-config clean_relaxed_collab
 ```
 
 ### 1. Generate training conversations
