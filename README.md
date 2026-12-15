@@ -2,9 +2,9 @@
 
 Train and evaluate your own multi-agent swarm on Hugging Face. Start with a Harbor task dataset and a model that can use tools.
 
-1. **Collect demonstrations.** [Legion](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2) runs the base model as a team in HF Sandboxes. Grade each agent with the task verifier, filter collaborative traces and publish training conversations.
-2. **Distill the swarm.** Fine-tune the same base model with TRL and FSDP2 on HF Jobs. Publish the checkpoint to the Hub and track training in Trackio.
-3. **Evaluate on held-out tasks.** Use Legion to compare the base and trained checkpoints as teams, independent agents and serial agents. Plot accuracy, output tokens and latency.
+1. **Collect demonstrations.** [Legion](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2) runs the base model as a swarm in HF Sandboxes. Grade each agent with the task verifier, filter collaborative traces and publish training conversations.
+2. **Self-distill the swarm.** Fine-tune the same base model with TRL on HF Jobs. Publish the checkpoint to the Hub and track training in Trackio.
+3. **Evaluate on held-out tasks.** Use Legion to compare the base and trained checkpoints as teams, independent agents and serial agents.
 
 The included **SmolSwarm-9B** example uses four [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/main) agents and two math benchmarks, AoPS Math and SmallMath. The task, model and training settings live in YAML.
 
