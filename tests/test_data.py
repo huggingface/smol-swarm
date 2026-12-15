@@ -286,7 +286,7 @@ def test_dataset_defaults(monkeypatch, tmp_path, trace, options, owner):
     to_messages.main()
     assert whoami.call_count == (0 if options else 1)
     dataset.push_to_hub.assert_called_once_with(
-        f"{owner}/smol-swarm-sft", config_name="clean_relaxed_collab", split="train", private=False
+        f"{owner}/smol-swarm-sft", config_name="default", split="train", private=False
     )
 
 

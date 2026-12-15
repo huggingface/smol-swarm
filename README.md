@@ -38,7 +38,7 @@ Live runs incur charges and publish datasets (including reference answers), reda
 - Copy [the SFT config](recipes/SmolSwarm-9B/sft/config.yaml) to `recipes/YourModel/sft/config.yaml`. Set `model_name_or_path`, `model_init_kwargs.revision`, the EOS token, context length, output paths and Hub ID. Disable `use_kernels` for unsupported models and set `attn_implementation: sdpa` where FlashAttention 4 is unsupported. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
 - Add your held-out dataset and team spec to [benchmarks.yaml](evaluation/benchmarks.yaml). Use the [evaluation guide](evaluation/README.md) to run both checkpoints on the same tasks.
 
-Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). To override the recipe’s model for one run, pass `--model` and `--model-revision` together.
+Use the dataset you published with `to_messages.py` in the [data guide](data/README.md#generate). If you named a configuration with `--config`, pass that name to `--dataset-config` when training. To override the recipe’s model for one run, pass `--model` and `--model-revision` together.
 
 ```bash
 recipes/launch_sft.sh --dry-run \
@@ -53,12 +53,11 @@ For an uncommitted or external Jinja template, pass `--chat-template path/to/cus
 
 ## Worked example · SmolSwarm-9B
 
-With access to the private [HuggingFaceSwarms/FineSwarms-Math](https://huggingface.co/datasets/HuggingFaceSwarms/FineSwarms-Math) dataset, you can skip trace generation and train directly on the pre-built `clean_relaxed_collab` configuration. The training script decodes the stored JSON conversations. This example uses the dataset’s `main` branch. Remove `--dry-run` to submit after checking your publication permissions.
+With access to the private [HuggingFaceSwarms/FineSwarms-Math](https://huggingface.co/datasets/HuggingFaceSwarms/FineSwarms-Math) dataset, you can skip trace generation and train directly on its `train` split. The training script decodes the stored JSON conversations. This example uses the dataset’s `main` branch. Remove `--dry-run` to submit after checking your publication permissions.
 
 ```bash
 recipes/launch_sft.sh --dry-run \
-  --dataset HuggingFaceSwarms/FineSwarms-Math \
-  --dataset-config clean_relaxed_collab
+  --dataset HuggingFaceSwarms/FineSwarms-Math
 ```
 
 ### 1. Generate training conversations

@@ -404,15 +404,18 @@ def test_local_model_and_default_trackio(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "options,expected",
+    "options,expected,config_name",
     [
-        ([], "org/smol-swarm-sft"),
-        (["--dataset", "builds"], "org/builds"),
-        (["--dataset", "bob/builds"], "bob/builds"),
+        ([], "org/smol-swarm-sft", None),
+        (["--dataset", "builds"], "org/builds", None),
+        (["--dataset", "bob/builds"], "bob/builds", None),
+        (["--dataset", "builds", "--dataset-config", "verified"], "org/builds", "verified"),
     ],
 )
 @pytest.mark.parametrize("explicit", [True, False])
-def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path, options, expected, explicit):
+def test_single_gpu_uses_recipe_model(
+    monkeypatch, tmp_path, options, expected, config_name, explicit
+):
     import sys
 
     from scripts import sft
@@ -435,7 +438,9 @@ def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path, options, expected, 
     trainer.accelerator.state = SimpleNamespace()
     monkeypatch.setattr(sft, "SFTTrainer", Mock(return_value=trainer))
     sft.main()
-    assert sft.load_dataset.call_args.args[0] == expected
+    sft.load_dataset.assert_called_once_with(
+        expected, name=config_name, revision="main", split="train"
+    )
     config = sft.SFTTrainer.call_args.kwargs["args"]
     assert config.hub_model_id == ("bob/sft" if explicit else "org/SmolSwarm-9B-SFT")
     assert config.trackio_space_id == (

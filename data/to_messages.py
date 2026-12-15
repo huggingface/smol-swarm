@@ -35,7 +35,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--push", action="store_true")
     parser.add_argument("--dataset", default="smol-swarm-sft", help="Dataset name or owner/name")
-    parser.add_argument("--config", default="clean_relaxed_collab", help="Dataset configuration")
+    parser.add_argument("--config", default="default", help="Dataset configuration")
     args = parser.parse_args()
     if not args.dataset.strip() or not args.config.strip():
         parser.error("Supply a dataset name and a nonempty config")

@@ -104,7 +104,7 @@ def main():
         "--chat-template", help="Override chat_template_path with a staged Jinja file"
     )
     parser.add_argument("--dataset", default="smol-swarm-sft", help="Dataset name or owner/name")
-    parser.add_argument("--dataset-config", default="clean_relaxed_collab")
+    parser.add_argument("--dataset-config", help="Optional dataset configuration name")
     parser.add_argument("--dataset-revision", default="main")
     parser.add_argument("--namespace", help="Hub account or organization for artifacts")
     parser.add_argument("--model", help="Override model_name_or_path in the recipe")
@@ -129,7 +129,7 @@ def main():
         parser.error("Supply --model-revision or model_init_kwargs.revision")
     data = load_dataset(
         hub_id(args.dataset, owner),
-        args.dataset_config,
+        name=args.dataset_config,
         revision=args.dataset_revision,
         split="train",
     )
