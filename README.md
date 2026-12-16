@@ -94,7 +94,16 @@ For a single GPU without FSDP2, reduce `max_length` (for example, to 4,096) and 
 
 The Job saves one final model with its tokenizer and vision processors. Training and the saved checkpoint use TRL’s prefix-preserving chat template unless you set `chat_template_path` in the SFT config. There are no intermediate recovery checkpoints. FSDP2 can gather fp32 parameters even with bf16 compute, so allow about 36 GB for the final weights plus space for the model cache and training data.
 
-Trackio publishes training metrics to the public `smol-swarms-experiments` Space in the same namespace. The supervised recipe uses `project: sft`. The [AGRPO recipe](recipes/SmolSwarm-9B/rl/README.md) reserves `project: rl` on the same Space.
+Trackio publishes training metrics to the public `smol-swarms-experiments` Space in the same namespace. The supervised recipe uses `project: sft`; the RL recipe uses `project: rl` on the same Space.
+
+### Optional: reinforcement learning
+
+The [RL recipe](recipes/SmolSwarm-9B/rl/README.md) trains the model further as a team of agents with TRL's AsyncGRPO, on one HF Job with every agent in its own HF Sandbox. Start with its smoke test:
+
+```bash
+recipes/launch_rl.sh --dry-run
+recipes/launch_rl.sh
+```
 
 ### 3. Evaluate
 
