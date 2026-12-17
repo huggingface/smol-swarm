@@ -1,12 +1,12 @@
 # SmolSwarm
 
-Train and evaluate your own multi-agent swarm on Hugging Face. Start with a Harbor task dataset and a model that can use tools.
+Train and evaluate your own multi-agent swarm on Hugging Face. Start with a Harbor task dataset and a model that can use tools. Most agent swarms brute-force accuracy by adding more agents; with simple SFT on a 9B model, 4 agents trained to collaborate match 16 untrained ones at a fraction of the inference cost.
 
 1. **Collect demonstrations.** [Legion](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2) runs the base model as a swarm in HF Sandboxes. Grade each agent with the task verifier, filter collaborative traces and publish training conversations.
 2. **Self-distill the swarm.** Fine-tune the same base model with TRL on HF Jobs. Publish the checkpoint to the Hub and track training in Trackio.
 3. **Evaluate on held-out tasks.** Use Legion to compare the base and trained checkpoints as teams, independent agents and serial agents.
 
-The included **SmolSwarm-9B** example uses four [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/main) agents and two math benchmarks, AoPS Math and SmallMath. The task, model and training settings live in YAML.
+The included **[SmolSwarm-9B](https://huggingface.co/HuggingFaceSwarms/SmolSwarm-9B)** example uses four [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/main) agents and two math benchmarks, AoPS Math and SmallMath. The task, model and training settings live in YAML.
 
 ![Training and evaluation workflow](assets/pipeline.svg)
 
@@ -86,7 +86,7 @@ recipes/launch_sft.sh --dry-run
 recipes/launch_sft.sh
 ```
 
-The default Job uses eight H200s for up to 48 hours. [FSDP2](recipes/accelerate_configs/fsdp2.yaml) shards the model and checkpoints activations. TRL trains on assistant tokens for three epochs with bf16, a global batch of 32 and a maximum length of 131,072 tokens.
+The default Job runs on eight H200s (a 3-epoch run takes roughly 2–3 hours, or ~13 B300 GPU-hours; the 48-hour Job timeout is just a safety ceiling). [FSDP2](recipes/accelerate_configs/fsdp2.yaml) shards the model and checkpoints activations. TRL trains on assistant tokens for three epochs with bf16, a global batch of 32 and a maximum length of 131,072 tokens.
 
 H200s use [FlashAttention 4](https://huggingface.co/kernels/kernels-community/flash-attn4). On RTX PRO 6000, set `attn_implementation: sdpa` under `model_init_kwargs`. For four GPUs, set `num_processes: 4` in the Accelerate config and `gradient_accumulation_steps: 8` in the recipe to keep the same global batch.
 
