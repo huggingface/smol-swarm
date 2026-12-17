@@ -558,6 +558,7 @@ def test_existing_task_repo(monkeypatch, tmp_path, bucket, expected):
     team["bucket_id"] = bucket
     spec = tmp_path / "custom.yaml"
     spec.write_text(yaml.safe_dump(team))
+    (tmp_path / "team.md").write_text((run.HERE / "team.md").read_text())
     tasks = tmp_path / "tasks"
     tasks.write_text('build\n{"task":"lint"}\n')
     monkeypatch.setattr("huggingface_hub.HfApi.whoami", Mock(return_value={"name": "alice"}))

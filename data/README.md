@@ -49,7 +49,7 @@ Each team deploys a unique **public board Space** because isolated agents must r
 
 ## Generate
 
-Copy [team.yaml](generate/team.yaml) to `runs/team.yaml`. Point `task.repo` at an existing Harbor task dataset. Leave `task.revision` at `main` to use the default branch. Edit the prompts, `model`, `inference.revision`, serving arguments, tool parser, `agents.count` and worker capacity for your model. Set `bucket_id` to a bare name such as `smol-swarm-traces`, an ID such as `my-org/smol-swarm-traces` or the corresponding `hf://buckets/my-org/smol-swarm-traces` URL. The runner accepts fixed Legion teams on HF Jobs with HF Sandbox tasks. Each task runs independently.
+Copy [team.yaml](generate/team.yaml) and [team.md](generate/team.md) to `runs/`. Point `task.repo` at an existing Harbor task dataset. Leave `task.revision` at `main` to use the default branch. Edit the prompts, `model`, `inference.revision`, serving arguments, tool parser, `agents.count` and worker capacity for your model. Set `bucket_id` to a bare name such as `smol-swarm-traces`, an ID such as `my-org/smol-swarm-traces` or the corresponding `hf://buckets/my-org/smol-swarm-traces` URL. The runner accepts fixed Legion teams on HF Jobs with HF Sandbox tasks. Each task runs independently.
 
 Put one task selector per line in `tasks.txt`, or use JSONL rows such as `{"task":"build-package"}`. Supply task names from the training split. The runner replaces `task.selector` for each task. Override the dataset and revision together with `--repo OWNER/DATASET --revision main`. This path reads existing tasks without uploading a task dataset.
 

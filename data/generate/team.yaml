@@ -27,6 +27,7 @@ task:
   selector: train-001
 agents:
   count: 4
+team_file: team.md
 selector:
   enabled: true
 resources:
