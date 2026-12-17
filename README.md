@@ -127,7 +127,7 @@ Cite this software using [CITATION.cff](CITATION.cff) and include the Git revisi
 @misc{benallal2026smolswarm,
   title  = {{SmolSwarm}},
   author = {Loubna {Ben Allal} and Lewis Tunstall and Edward Beeching and
-            Carlos Miguel Patiño and Leandro von Werra},
+            Carlos Miguel Patiño and Amine Dirhoussi and Leandro von Werra},
   year   = {2026},
   url    = {https://github.com/huggingface/smol-swarm}
 }
