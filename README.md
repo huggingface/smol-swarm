@@ -8,7 +8,7 @@ Train and evaluate your own multi-agent swarm on Hugging Face. Start with a Harb
 
 The included **[SmolSwarm-9B](https://huggingface.co/HuggingFaceSwarms/SmolSwarm-9B)** example uses four [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/main) agents and two math benchmarks, AoPS Math and SmallMath. The task, model and training settings live in YAML.
 
-![Training and evaluation workflow](assets/pipeline.svg)
+![SmolSwarm method: collect swarm traces with the base model, filter them, self-distill the same base model, and evaluate on held-out tasks](assets/method.svg)
 
 ## Quickstart
 

@@ -1,0 +1,196 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 604" width="960" height="604" role="img" aria-labelledby="title desc">
+  <title id="title">SmolSwarm method: data and model tracks</title>
+  <desc id="desc">Two rows. Data row, left to right: Tasks, a Harbor dataset with a verifier (example: 4,703 AoPS tasks); 1. Collect, where agents of the base model cross-check each other on a shared board (example: 18,098 transcripts); 2. Filter, which grades each agent and keeps correct, clean, collaborative traces (example: 18,098 to 4,119); and the resulting training data, chat conversations with tool calls (example: FineSwarms-Math). Model row: the base model, any model that can use tools (example: Qwen3.5-9B), plays every agent in Collect and is also the model that 3. Self-distill fine-tunes with SFT on the training traces (example: TRL, 3 epochs). 4. Evaluate compares base and trained models on held-out tasks as a team, a solo agent and a serial agent with the team's token budget (example: AoPS and SmallMath). Result for SmolSwarm-9B: Team@4 on AoPS-400 reaches 76.0% versus 67.7% for the base team, and 4 trained agents reach similar accuracy to 16 untrained ones with 4.7 times fewer tokens.</desc>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9 Z" fill="#8a8178"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #3f3a34; font-size: 13.5px; }
+    .h1 { font-size: 23px; font-weight: 700; fill: #1c1917; }
+    .sub { font-size: 14px; fill: #57514a; }
+    .name { font-size: 16px; font-weight: 700; fill: #1c1917; }
+    .num { font-size: 13px; font-weight: 700; fill: #ffffff; }
+    .ex { font-size: 13px; fill: #6b645d; }
+    .exb { font-weight: 700; fill: #3f3a34; }
+    .chip { font-size: 13px; fill: #3f3a34; }
+    .big { font-size: 30px; font-weight: 700; fill: #1c1917; }
+    .card { fill: #efeadd; stroke: #e2dbc6; stroke-width: 1; }
+    .input { fill: #f8f5ea; stroke: #c9bfa6; stroke-width: 1.25; stroke-dasharray: 5 4; }
+    .result { fill: #fbf9f2; stroke: #c9bfa6; stroke-width: 1.25; }
+    .rule { stroke: #ddd5c0; stroke-width: 1; }
+    .flow { stroke: #8a8178; stroke-width: 1.75; fill: none; }
+    .thin { stroke: #b8ad94; stroke-width: 1.25; fill: none; }
+    .paper { fill: #fbf9f2; stroke: #b8ad94; stroke-width: 1.25; }
+    .line { stroke: #cfc5ab; stroke-width: 2; stroke-linecap: round; }
+  </style>
+
+  <rect width="960" height="604" rx="16" fill="#f8f5ea"/>
+
+  <text x="30" y="48" class="h1">Self-distill a swarm from its own teamwork</text>
+  <text x="30" y="75" class="sub">Top: the data. Bottom: the model. Under each line: the SmolSwarm-9B example.</text>
+
+  <!-- Arrows: top row (data) -->
+  <path d="M191 184 H211" class="flow" marker-end="url(#head)"/>
+  <path d="M377 184 H397" class="flow" marker-end="url(#head)"/>
+  <path d="M563 184 H583" class="flow" marker-end="url(#head)"/>
+  <!-- Arrows: between rows -->
+  <path d="M294 364 V318" class="flow" marker-end="url(#head)"/>
+  <text x="304" y="346" class="ex">plays every agent</text>
+  <path d="M666 316 V362" class="flow" marker-end="url(#head)"/>
+  <path d="M852 364 V318" class="flow" marker-end="url(#head)"/>
+  <!-- Arrows: bottom row (model) -->
+  <path d="M377 448 H583" class="flow" marker-end="url(#head)"/>
+  <rect x="424" y="438" width="112" height="20" fill="#f8f5ea"/>
+  <text x="480" y="452.5" class="ex" text-anchor="middle">same model</text>
+  <path d="M749 448 H769" class="flow" marker-end="url(#head)"/>
+
+  <!-- ===== Top row: data ===== -->
+
+  <!-- Tasks (input) -->
+  <rect x="30" y="104" width="156" height="208" rx="12" class="input"/>
+  <text x="46" y="136" class="name">Tasks</text>
+  <g transform="translate(108 184) scale(0.78) translate(-108 -196)">
+    <rect x="96" y="164" width="44" height="56" rx="5" class="paper"/>
+    <rect x="88" y="168" width="44" height="56" rx="5" class="paper"/>
+    <rect x="80" y="172" width="44" height="56" rx="5" class="paper"/>
+    <path d="M88 186 H116 M88 195 H112 M88 204 H106" class="line"/>
+    <circle cx="124" cy="226" r="10" fill="#4ea36a"/>
+    <path d="M119.5 226.5 l3 3 l6 -6.5" stroke="#ffffff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="46" y="244">Harbor dataset</text>
+  <text x="46" y="262">with a verifier</text>
+  <path d="M46 276 H170" class="rule"/>
+  <text x="46" y="297" class="ex"><tspan class="exb">4,703</tspan> AoPS tasks</text>
+
+  <!-- 1. Collect -->
+  <rect x="216" y="104" width="156" height="208" rx="12" class="card"/>
+  <circle cx="243" cy="131" r="11" fill="#1c1917"/>
+  <text x="243" y="135.5" class="num" text-anchor="middle">1</text>
+  <text x="261" y="136" class="name">Collect</text>
+  <g transform="translate(294 186) scale(0.72) translate(-294 -196)">
+    <circle cx="294" cy="196" r="34" class="thin" stroke="#d9d0b8"/>
+    <path d="M294 170 V181 M294 211 V222 M268 196 H275 M313 196 H320" class="thin" stroke-dasharray="2 2.5"/>
+    <rect x="275" y="181" width="38" height="30" rx="4" class="paper"/>
+    <path d="M281 189 H302 M281 196 H307 M281 203 H297" class="line" stroke-width="1.8"/>
+    <circle cx="294" cy="162" r="8" fill="#df7216"/>
+    <circle cx="328" cy="196" r="8" fill="#3b89c4"/>
+    <circle cx="294" cy="230" r="8" fill="#4ea36a"/>
+    <circle cx="260" cy="196" r="8" fill="#e5a624"/>
+  </g>
+  <text x="232" y="244">Agents cross-check</text>
+  <text x="232" y="262">on a shared board</text>
+  <path d="M232 276 H356" class="rule"/>
+  <text x="232" y="297" class="ex"><tspan class="exb">18,098</tspan> transcripts</text>
+
+  <!-- 2. Filter -->
+  <rect x="402" y="104" width="156" height="208" rx="12" class="card"/>
+  <circle cx="429" cy="131" r="11" fill="#1c1917"/>
+  <text x="429" y="135.5" class="num" text-anchor="middle">2</text>
+  <text x="447" y="136" class="name">Filter</text>
+  <circle cx="430" cy="164" r="7.5" fill="#4ea36a"/>
+  <circle cx="430" cy="186" r="7.5" fill="#4ea36a"/>
+  <circle cx="430" cy="208" r="7.5" fill="#4ea36a"/>
+  <path d="M426.8 164.5 l2.2 2.2 l4.4 -4.7 M426.8 186.5 l2.2 2.2 l4.4 -4.7 M426.8 208.5 l2.2 2.2 l4.4 -4.7" stroke="#ffffff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="446" y="168.5" class="chip">correct</text>
+  <text x="446" y="190.5" class="chip">clean</text>
+  <text x="446" y="212.5" class="chip">collaborative</text>
+  <text x="418" y="244">Grade each agent</text>
+  <text x="418" y="262">with the verifier</text>
+  <path d="M418 276 H542" class="rule"/>
+  <text x="418" y="297" class="ex"><tspan class="exb">18,098 → 4,119</tspan></text>
+
+  <!-- Training traces (dataset) -->
+  <rect x="588" y="104" width="156" height="208" rx="12" class="card"/>
+  <text x="604" y="136" class="name">Training data</text>
+  <g>
+    <path d="M640 166 V202 A26 8 0 0 0 692 202 V166" class="paper"/>
+    <ellipse cx="666" cy="166" rx="26" ry="8" class="paper"/>
+    <path d="M640 178 A26 8 0 0 0 692 178 M640 190 A26 8 0 0 0 692 190" class="thin"/>
+  </g>
+  <text x="604" y="244">Chat conversations</text>
+  <text x="604" y="262">with tool calls</text>
+  <path d="M604 276 H728" class="rule"/>
+  <text x="604" y="297" class="ex"><tspan class="exb">FineSwarms-Math</tspan></text>
+
+  <!-- Result (SmolSwarm-9B) -->
+  <rect x="774" y="104" width="156" height="208" rx="12" class="result"/>
+  <text x="790" y="136" class="name" style="font-size:15px">SmolSwarm-9B</text>
+  <text x="790" y="178" class="big">76.0%</text>
+  <text x="790" y="201" class="chip">AoPS-400, Team@4</text>
+  <text x="790" y="220" class="ex">base team: 67.7%</text>
+  <path d="M790 236 H914" class="rule"/>
+  <text x="790" y="259" class="chip">4 trained agents ≈</text>
+  <text x="790" y="277" class="chip">16 untrained ones,</text>
+  <text x="790" y="295" class="chip"><tspan class="exb">4.7×</tspan> fewer tokens</text>
+
+  <!-- ===== Bottom row: model (same layout, shifted down 252) ===== -->
+  <g transform="translate(0 264)">
+    <!-- legend -->
+    <g transform="translate(108 172) scale(0.62) translate(-294 -196)">
+      <circle cx="294" cy="162" r="8" fill="#df7216"/>
+      <circle cx="328" cy="196" r="8" fill="#3b89c4"/>
+      <circle cx="294" cy="230" r="8" fill="#4ea36a"/>
+      <circle cx="260" cy="196" r="8" fill="#e5a624"/>
+    </g>
+    <text x="108" y="244" class="ex" text-anchor="middle">Each dot is an agent</text>
+    <text x="108" y="262" class="ex" text-anchor="middle">in its own sandbox</text>
+
+    <!-- Base model (input) -->
+    <rect x="216" y="104" width="156" height="208" rx="12" class="input"/>
+    <text x="232" y="136" class="name">Base model</text>
+    <g>
+      <rect x="271" y="161" width="46" height="46" rx="9" class="paper"/>
+      <g fill="#cfc5ab">
+        <rect x="280" y="170" width="7" height="7" rx="1.5"/><rect x="290.5" y="170" width="7" height="7" rx="1.5"/><rect x="301" y="170" width="7" height="7" rx="1.5"/>
+        <rect x="280" y="180.5" width="7" height="7" rx="1.5"/><rect x="290.5" y="180.5" width="7" height="7" rx="1.5"/><rect x="301" y="180.5" width="7" height="7" rx="1.5"/>
+        <rect x="280" y="191" width="7" height="7" rx="1.5"/><rect x="290.5" y="191" width="7" height="7" rx="1.5"/><rect x="301" y="191" width="7" height="7" rx="1.5"/>
+      </g>
+    </g>
+    <text x="232" y="244">Any model that</text>
+    <text x="232" y="262">can use tools</text>
+    <path d="M232 276 H356" class="rule"/>
+    <text x="232" y="297" class="ex"><tspan class="exb">Qwen3.5-9B</tspan></text>
+
+    <!-- 3. Self-distill -->
+    <rect x="588" y="104" width="156" height="208" rx="12" class="card"/>
+    <circle cx="615" cy="131" r="11" fill="#1c1917"/>
+    <text x="615" y="135.5" class="num" text-anchor="middle">3</text>
+    <text x="633" y="136" class="name">Self-distill</text>
+    <rect x="602" y="154" width="128" height="24" rx="12" class="paper"/>
+    <text x="666" y="170.5" class="chip" text-anchor="middle">base model</text>
+    <path d="M666 180 V193" class="flow" marker-end="url(#head)"/>
+    <rect x="602" y="196" width="128" height="24" rx="12" fill="#1c1917"/>
+    <circle cx="616" cy="204" r="3" fill="#df7216"/>
+    <circle cx="623" cy="208" r="3" fill="#3b89c4"/>
+    <circle cx="616" cy="212" r="3" fill="#4ea36a"/>
+    <circle cx="609" cy="208" r="3" fill="#e5a624"/>
+    <text x="633" y="212.5" class="chip" style="fill:#ffffff">swarm model</text>
+    <text x="604" y="244">Fine-tune the same</text>
+    <text x="604" y="262">base model (SFT)</text>
+    <path d="M604 276 H728" class="rule"/>
+    <text x="604" y="297" class="ex"><tspan class="exb">TRL</tspan>, 3 epochs</text>
+
+    <!-- 4. Evaluate -->
+    <rect x="774" y="104" width="156" height="208" rx="12" class="card"/>
+    <circle cx="801" cy="131" r="11" fill="#1c1917"/>
+    <text x="801" y="135.5" class="num" text-anchor="middle">4</text>
+    <text x="819" y="136" class="name">Evaluate</text>
+    <text x="790" y="168.5" class="chip">Team</text>
+    <text x="790" y="190.5" class="chip">Solo</text>
+    <text x="790" y="212.5" class="chip">Serial</text>
+    <path d="M852 164 H900" class="thin"/>
+    <circle cx="852" cy="164" r="5.5" fill="#e5a624"/>
+    <circle cx="868" cy="164" r="5.5" fill="#df7216"/>
+    <circle cx="884" cy="164" r="5.5" fill="#3b89c4"/>
+    <circle cx="900" cy="164" r="5.5" fill="#4ea36a"/>
+    <circle cx="852" cy="186" r="5.5" fill="#3b89c4"/>
+    <circle cx="852" cy="208" r="5.5" fill="#3b89c4"/>
+    <path d="M860 208 H902" class="thin" stroke="#8a8178" marker-end="url(#head)"/>
+    <text x="790" y="244">Held-out tasks,</text>
+    <text x="790" y="262">base vs trained</text>
+    <path d="M790 276 H914" class="rule"/>
+    <text x="790" y="297" class="ex"><tspan class="exb">AoPS</tspan>, <tspan class="exb">SmallMath</tspan></text>
+  </g>
+</svg>
