@@ -44,7 +44,7 @@ Use the [HF Jobs controller setup](../data/README.md#deploy-a-controller) and th
 
 The included AoPS Math and SmallMath specs use four agents, a selector, 49,152 output tokens per agent and a 2,048-token final turn.
 
-The SFT checkpoint intentionally ships TRL’s prefix-preserving training template. It retains earlier reasoning blocks across turns for vLLM KV-cache reuse and downstream RL or GRPO. The upstream Qwen base checkpoint uses its original inference template, which drops earlier reasoning. Comparisons therefore include this difference in how the two models render conversation history.
+The SFT checkpoint intentionally ships TRL’s prefix-preserving training template. It retains earlier reasoning blocks across turns for vLLM KV-cache reuse. The upstream Qwen base checkpoint uses its original inference template, which drops earlier reasoning. Comparisons therefore include this difference in how the two models render conversation history.
 
 ### AoPS structured judge
 
