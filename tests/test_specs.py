@@ -22,7 +22,7 @@ from scripts.sft import RECIPE, load_config
 from smol_swarm import BENCHMARKS, ROOT
 from smol_swarm.jobs import resolve_targets
 
-ENV = {"BOARD_SPACE": "board", "TRAIN_REVISION": "d" * 40}
+ENV = {"BOARD_SPACE": "board"}
 GEN = ROOT / "data/generate"
 EVAL = ROOT / "evaluation/specs"
 
@@ -39,13 +39,14 @@ def load_team(path):
 def test_legion(path, tmp_path):
     if path.name == "sweep.yaml":
         config = SweepConfig.model_validate(load_spec_yaml(path.read_text()))
-        [(cell, timeout)] = plan(["example"], "alice", "d" * 40)
+        [(cell, timeout)] = plan(["example"], "alice")
         assert timeout == config.run_timeout == 10800
         spec = Spec.model_validate(cell)
         assert spec.task.selector == "example"
         assert config.spec == "team.yaml"
     else:
         spec = load_team(path)
+    assert spec.task.revision == "main"
     if path.parent == EVAL:
         bench = BENCHMARKS["benchmarks"][path.stem]
         assert spec.task.repo == bench["repo"]
@@ -57,7 +58,7 @@ def test_legion(path, tmp_path):
     for key, value in BENCHMARKS["sampling"].items():
         assert getattr(spec.inference, key) == value
     bundle = build_tool_bundle(spec.tools_dir, spec.tools, tmp_path / "bundle")
-    # HF Jobs rebuilds this bundle from the pinned Legion worker environment.
+    # HF Jobs rebuilds this bundle from the Legion worker environment.
     assert bundle.sha256 == "cb61f3d7b143485058cd4de0e64970683142a8e3ea62751ba1b4974a210f1193"
     manifest = {
         "registry_commit": spec.task.revision,
@@ -295,7 +296,7 @@ def test_training_kernels(monkeypatch, capsys):
 
     from scripts.sft import CheckKernels
 
-    info = SimpleNamespace(repo_id="kernels-community/fla", revision="d" * 40)
+    info = SimpleNamespace(repo_id="kernels-community/fla", revision="main")
     monkeypatch.setattr("scripts.sft.get_loaded_kernels", lambda: [SimpleNamespace(repo_info=info)])
     callback = CheckKernels()
     state = SimpleNamespace(is_world_process_zero=True)
@@ -340,7 +341,7 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
         [
             *sys.argv,
             "--model-revision",
-            "my-pin",
+            "custom-branch",
             "--config",
             str(path),
             "--chat-template",
@@ -372,12 +373,12 @@ def test_custom_revision_and_single_save(monkeypatch, publish, main_rank, cuda, 
     sft.load_config.assert_called_once_with(path, "alice")
     assert sft.SFTTrainer.call_args.kwargs["model"] == "alice/custom"
     assert not sft.SFTTrainer.call_args.kwargs["callbacks"]
-    assert config.model_init_kwargs["revision"] == "my-pin"
+    assert config.model_init_kwargs["revision"] == "custom-branch"
     assert config.chat_template_path == "staged.jinja"
-    tokenizer.from_pretrained.assert_called_once_with("alice/custom", revision="my-pin")
+    tokenizer.from_pretrained.assert_called_once_with("alice/custom", revision="custom-branch")
     expected = [call.trainer.is_world_process_zero()]
     if main_rank:
-        expected.append(call.save_processor("alice/custom", "my-pin", "output", "custom"))
+        expected.append(call.save_processor("alice/custom", "custom-branch", "output", "custom"))
     expected.extend(
         [
             call.trainer.accelerator.wait_for_everyone(),
@@ -403,15 +404,18 @@ def test_local_model_and_default_trackio(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "options,expected",
+    "options,expected,config_name",
     [
-        ([], "org/smol-swarm-sft"),
-        (["--dataset", "builds"], "org/builds"),
-        (["--dataset", "bob/builds"], "bob/builds"),
+        ([], "org/smol-swarm-sft", None),
+        (["--dataset", "builds"], "org/builds", None),
+        (["--dataset", "bob/builds"], "bob/builds", None),
+        (["--dataset", "builds", "--dataset-config", "verified"], "org/builds", "verified"),
     ],
 )
 @pytest.mark.parametrize("explicit", [True, False])
-def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path, options, expected, explicit):
+def test_single_gpu_uses_recipe_model(
+    monkeypatch, tmp_path, options, expected, config_name, explicit
+):
     import sys
 
     from scripts import sft
@@ -434,7 +438,9 @@ def test_single_gpu_uses_recipe_model(monkeypatch, tmp_path, options, expected, 
     trainer.accelerator.state = SimpleNamespace()
     monkeypatch.setattr(sft, "SFTTrainer", Mock(return_value=trainer))
     sft.main()
-    assert sft.load_dataset.call_args.args[0] == expected
+    sft.load_dataset.assert_called_once_with(
+        expected, name=config_name, revision="main", split="train"
+    )
     config = sft.SFTTrainer.call_args.kwargs["args"]
     assert config.hub_model_id == ("bob/sft" if explicit else "org/SmolSwarm-9B-SFT")
     assert config.trackio_space_id == (
@@ -539,7 +545,7 @@ def test_json_conversation_columns():
 
 
 def test_example_train_and_eval_prompts_match():
-    [(cell, _)] = plan(["example"], "alice", "d" * 40)
+    [(cell, _)] = plan(["example"], "alice")
     train_spec = Spec.model_validate(cell)
     train = train_spec.loop
     expected_team_md = (GEN / "team.md").resolve()

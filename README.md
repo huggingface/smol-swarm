@@ -2,7 +2,7 @@
 
 Train and evaluate your own multi-agent swarm on Hugging Face. Start with a Harbor task dataset and a model that can use tools. Most agent swarms brute-force accuracy by adding more agents; with simple SFT on a 9B model, 4 agents trained to collaborate match 16 untrained ones at a fraction of the inference cost.
 
-1. **Collect demonstrations.** [Legion](https://github.com/huggingface/legion/tree/e232b7eee4de9c858996434170a9b838b2e5a8a2) runs the base model as a swarm in HF Sandboxes. Grade each agent with the task verifier, filter collaborative traces and publish training conversations.
+1. **Collect demonstrations.** [Legion](https://github.com/huggingface/legion) runs the base model as a swarm in HF Sandboxes. Grade each agent with the task verifier, filter collaborative traces and publish training conversations.
 2. **Self-distill the swarm.** Fine-tune the same base model with TRL on HF Jobs. Publish the checkpoint to the Hub and track training in Trackio.
 3. **Evaluate on held-out tasks.** Use Legion to compare the base and trained checkpoints as teams, independent agents and serial agents.
 
@@ -34,11 +34,11 @@ Live runs incur charges and publish datasets (including reference answers), reda
 
 ## Use your own tasks and model
 
-- Copy the [generation team](data/generate/team.yaml). Set `task.repo` and `task.revision` to your Harbor dataset and commit. Set `model`, `inference.revision`, the serving parameters and team size. [Generate from a task list](data/README.md#generate), grade the recorded rewards and filter with the same tokenizer used for training.
+- Copy the [generation team](data/generate/team.yaml). Set `task.repo` to your Harbor dataset. The team reads from `main` by default. Set `model`, `inference.revision`, the serving parameters and team size. [Generate from a task list](data/README.md#generate), grade the recorded rewards and filter with the same tokenizer used for training.
 - Copy [the SFT config](recipes/SmolSwarm-9B/sft/config.yaml) to `recipes/YourModel/sft/config.yaml`. Set `model_name_or_path`, `model_init_kwargs.revision`, the EOS token, context length, output paths and Hub ID. Disable `use_kernels` for unsupported models and set `attn_implementation: sdpa` where FlashAttention 4 is unsupported. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
 - Add your held-out dataset and team spec to [benchmarks.yaml](evaluation/benchmarks.yaml). Use the [evaluation guide](evaluation/README.md) to run both checkpoints on the same tasks.
 
-Use the dataset name and config you published with `to_messages.py` in the [data guide](data/README.md#generate). To override the recipe’s model for one run, pass `--model` and `--model-revision` together.
+Use the dataset you published with `to_messages.py` in the [data guide](data/README.md#generate). If you named a configuration with `--config`, pass that name to `--dataset-config` when training. To override the recipe’s model for one run, pass `--model` and `--model-revision` together.
 
 ```bash
 recipes/launch_sft.sh --dry-run \
@@ -47,23 +47,22 @@ recipes/launch_sft.sh --dry-run \
   --dataset my-swarm-sft --dataset-config verified
 ```
 
-The launcher stages committed training code from `HEAD` or `GIT_REVISION` and copies any explicitly selected local YAML files. Keep secrets out of these files. Set `FLAVOR` to match the Accelerate process count and pass `--dataset-revision` to pin the Hub training split. Remove `--dry-run` to submit.
+The launcher stages committed training code from `HEAD` or `GIT_REVISION` and copies any explicitly selected local YAML files. Keep secrets out of these files. Set `FLAVOR` to match the Accelerate process count. The training dataset revision defaults to `main`. Pass `--dataset-revision` to use another branch or tag. Remove `--dry-run` to submit.
 
 For an uncommitted or external Jinja template, pass `--chat-template path/to/custom.jinja` to the launcher. It copies the file into the Job and overrides `chat_template_path` for this run. Otherwise, use `chat_template_path` for a Hub model ID or a committed template under `recipes/`. If TRL cannot preserve prefixes, training warns and tries the tokenizer’s own template. Assistant-only loss requires generation markers.
 
 ## Worked example · SmolSwarm-9B
 
-With access to the private [HuggingFaceSwarms/aops-math-sft](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-sft/tree/cc72e5740b132ba67fc32cb530c8aae6e349b926) dataset, you can skip trace generation and train directly on the pre-built `clean_relaxed_collab` configuration. The training script decodes the stored JSON conversations. This preview pins the dataset revision. Remove `--dry-run` to submit after checking your publication permissions.
+With access to the private [HuggingFaceSwarms/FineSwarms-Math](https://huggingface.co/datasets/HuggingFaceSwarms/FineSwarms-Math) dataset, you can skip trace generation and train directly on its `train` split. The training script decodes the stored JSON conversations. This example uses the dataset’s `main` branch. Remove `--dry-run` to submit after checking your publication permissions.
 
 ```bash
 recipes/launch_sft.sh --dry-run \
-  --dataset HuggingFaceSwarms/aops-math-sft --dataset-config clean_relaxed_collab \
-  --dataset-revision cc72e5740b132ba67fc32cb530c8aae6e349b926
+  --dataset HuggingFaceSwarms/FineSwarms-Math
 ```
 
 ### 1. Generate training conversations
 
-Before generating traces, verify that your training prompts do not overlap the held-out tasks in [aops-math-bench@0cd05e07](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) or [SmallMath@8b3dbdfc](https://huggingface.co/datasets/HuggingFaceSwarms/SmallMath/tree/8b3dbdfcee4ab4ac5ae27e3c82086e68307c44a2). Compare problem text as well as IDs, including reformatted or paraphrased problems.
+Before generating traces, verify that your training prompts do not overlap the held-out tasks in [aops-math-bench](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench) or [SmallMath](https://huggingface.co/datasets/HuggingFaceSwarms/SmallMath). Compare problem text as well as IDs, including reformatted or paraphrased problems.
 
 Prepare your own training problems and references using the [data guide](data/README.md). For a first run, put a single example in `problems.jsonl`.
 
@@ -98,7 +97,7 @@ Trackio publishes training metrics to the public `smol-swarms-experiments` Space
 
 ### 3. Evaluate
 
-Compare the base model and your trained checkpoint on one SmallMath problem. The SFT run pins the current commit of `SmolSwarm-9B-SFT` in your namespace. Both runs upload their exports to your `smol-swarm-evals` bucket and keep local copies for plotting.
+Compare the base model and your trained checkpoint on one SmallMath problem. The SFT run uses the `main` branch of `SmolSwarm-9B-SFT` in your namespace. Both runs upload their exports to your `smol-swarm-evals` bucket and keep local copies for plotting.
 
 ```bash
 uv run python scripts/run_eval_suite.py --benchmark smallmath --limit 1
@@ -110,8 +109,8 @@ Omit `--benchmark smallmath` to include AoPS Math after [configuring its judge](
 
 | Benchmark | Tasks | Grading |
 | --- | ---: | --- |
-| [AoPS Math](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench/tree/0cd05e07eaa989a2ea4646ca3683d42977790309) | 400 | 200 numeric and 200 structured, with an HF router judge for structured fallback |
-| [SmallMath](https://huggingface.co/datasets/HuggingFaceSwarms/SmallMath/tree/8b3dbdfcee4ab4ac5ae27e3c82086e68307c44a2) | 600 | Exact integers across six difficulty levels |
+| [AoPS Math](https://huggingface.co/datasets/HuggingFaceSwarms/aops-math-bench) | 400 | 200 numeric and 200 structured, with an HF router judge for structured fallback |
+| [SmallMath](https://huggingface.co/datasets/HuggingFaceSwarms/SmallMath) | 600 | Exact integers across six difficulty levels |
 
 SmallMath derives from [MathArena](https://huggingface.co/datasets/MathArena/smallmath) under CC-BY-NC-SA-4.0. Respect each dataset's terms. The [Apache 2.0 license](LICENSE) covers this project's code.
 

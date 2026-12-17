@@ -1,4 +1,4 @@
-"""Read task lists from revision-pinned Hub subsets."""
+"""Read task lists from Hub subsets."""
 
 import yaml
 from huggingface_hub import hf_hub_download

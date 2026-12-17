@@ -157,9 +157,10 @@ def main():
     owner = args.namespace or namespace(args.dry_run)
     if args.label == "sft" and not args.model:
         args.model = hub_id("SmolSwarm-9B-SFT", owner)
-        # Pin one checkpoint across every arm and benchmark in this run.
+        args.revision = "main"
         try:
-            args.revision = "main" if args.dry_run else HfApi().model_info(args.model).sha
+            if not args.dry_run:
+                HfApi().model_info(args.model, revision=args.revision)
         except RepositoryNotFoundError:  # Includes GatedRepoError.
             parser.error(
                 f"Cannot access {args.model}. Train and publish it first, check your access "

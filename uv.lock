@@ -1071,7 +1071,7 @@ wheels = [
 [[package]]
 name = "legion"
 version = "0.0.1"
-source = { git = "https://github.com/huggingface/legion.git?rev=e232b7eee4de9c858996434170a9b838b2e5a8a2#e232b7eee4de9c858996434170a9b838b2e5a8a2" }
+source = { git = "https://github.com/huggingface/legion.git?rev=main#e232b7eee4de9c858996434170a9b838b2e5a8a2" }
 dependencies = [
     { name = "exceptiongroup" },
     { name = "fastapi" },
@@ -2242,7 +2242,7 @@ requires-dist = [
     { name = "huggingface-hub", specifier = ">=2.7.0" },
     { name = "jsonschema", specifier = "==4.26.0" },
     { name = "kernels", specifier = "==0.19.1" },
-    { name = "legion", git = "https://github.com/huggingface/legion.git?rev=e232b7eee4de9c858996434170a9b838b2e5a8a2" },
+    { name = "legion", git = "https://github.com/huggingface/legion.git?rev=main" },
     { name = "matplotlib", specifier = "==3.11.2" },
     { name = "nvidia-cutlass-dsl", extras = ["cu13"], marker = "sys_platform == 'linux'", specifier = "==4.9.0" },
     { name = "pandas", specifier = "==3.1.2" },

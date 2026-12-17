@@ -226,7 +226,7 @@ def test_sft_checkpoint(monkeypatch, capsys):
     import sys
 
     monkeypatch.setattr(suite.HfApi, "whoami", Mock(side_effect=AssertionError))
-    lookup = Mock(return_value=SimpleNamespace(sha="a" * 40))
+    lookup = Mock()
     monkeypatch.setattr(suite.HfApi, "model_info", lookup)
     options = ["run_eval_suite.py", "--label", "sft", "--namespace", "org"]
     monkeypatch.setattr(sys, "argv", [*options, "--dry-run"])
@@ -240,12 +240,12 @@ def test_sft_checkpoint(monkeypatch, capsys):
     monkeypatch.setattr(suite, "evaluate", evaluate)
     monkeypatch.setattr(sys, "argv", options)
     suite.main()
-    lookup.assert_called_once_with("org/SmolSwarm-9B-SFT")
+    lookup.assert_called_once_with("org/SmolSwarm-9B-SFT", revision="main")
     assert evaluate.call_count == 2
     for call in evaluate.call_args_list:
         args, _, owner = call.args
         assert owner == "org" and args.model == "org/SmolSwarm-9B-SFT"
-        assert args.revision == "a" * 40
+        assert args.revision == "main"
 
     monkeypatch.setattr(sys, "argv", [*options, "--model", "bob/x", "--revision", "v1"])
     suite.main()
@@ -607,7 +607,7 @@ def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector, vote):
     bench = {
         "spec": "custom.yaml",
         "repo": "bob/projects",
-        "revision": "a" * 40,
+        "revision": "tasks-branch",
         "tasks": ["build"],
         "title": "Software",
         "vote": vote,
@@ -615,18 +615,27 @@ def test_custom_benchmark(team, tmp_path, monkeypatch, capsys, selector, vote):
     }
     manifest.write_text(
         yaml.safe_dump(
-            {"model": "bob/new", "revision": "b" * 40, "benchmarks": {"software": bench}}
+            {"model": "bob/new", "revision": "model-branch", "benchmarks": {"software": bench}}
         )
     )
     options = ["--benchmarks", str(manifest), "--benchmark", "software"]
     monkeypatch.setattr(sys, "argv", ["run_eval_suite.py", *options, "--dry-run"])
     suite.main()
     out = capsys.readouterr().out
-    assert "bob/new@" in out and "team@2" in out and "parallel@2" in out and "Team@2" in out
+    assert (
+        "bob/new@model-branch" in out
+        and "team@2" in out
+        and "parallel@2" in out
+        and "Team@2" in out
+    )
 
     def launch(cell, output, timeout):
         mode = cell["mode"]
-        assert cell["task"] == {"repo": "bob/projects", "revision": "a" * 40, "selector": "build"}
+        assert cell["task"] == {
+            "repo": "bob/projects",
+            "revision": "tasks-branch",
+            "selector": "build",
+        }
         if mode == "parallel":
             assert cell["loop"]["prompt"] == "Build the project."
             assert cell["loop"]["while"]["agent_output_tokens"] == 6000

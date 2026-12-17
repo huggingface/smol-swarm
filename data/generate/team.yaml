@@ -23,7 +23,7 @@ inference:
   context_window: 262144
 task:
   repo: smol-swarm-tasks
-  revision: ${TRAIN_REVISION}
+  revision: main
   selector: train-001
 agents:
   count: 4
