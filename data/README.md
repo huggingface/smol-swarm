@@ -18,7 +18,6 @@ Build the controller and worker wheel from the installed Legion client’s commi
 The commands below use your personal account after login. No namespace settings are needed. To deploy for an organization, replace the `owner` lookup with `owner=my-org` so the deployment uses `deploy-job.sh --namespace my-org`. Pass the same `--namespace my-org` to generation and evaluation. In those jobs, bare dataset, model and bucket names inherit this owner. An explicit ID such as `other-org/tasks` keeps its own owner. When publishing training conversations, pass `--dataset my-org/smol-swarm-sft` to `data/to_messages.py` so the organization’s training job can find them.
 
 ```bash
-set -e
 source .venv/bin/activate
 owner=$(python -c 'from smol_swarm import namespace; print(namespace())')
 export LEGION_TOKEN="$(openssl rand -hex 24)"
@@ -31,7 +30,7 @@ from importlib.metadata import distribution
 source = json.loads(distribution("legion").read_text("direct_url.json"))
 print(source["vcs_info"]["commit_id"])
 ')
-git clone https://github.com/huggingface/legion.git runs/legion
+[ -d runs/legion ] && git -C runs/legion fetch -q origin || git clone https://github.com/huggingface/legion.git runs/legion
 git -C runs/legion checkout --detach "$legion_commit"
 export LEGION_WHEEL_URL="$(runs/legion/scripts/publish-wheel.sh "hf://buckets/$owner/legion/dist")"
 group="smol-$(openssl rand -hex 6)"
@@ -82,7 +81,7 @@ By default the runner publishes redacted Harbor exports to `hf://buckets/<namesp
 ## Grade and filter
 
 1. `grade.py` reads each export's `index.jsonl` and latest ATIF trajectory per agent. By default `--grader harbor` accepts a finite verifier reward of at least 1. Use a positive `--min-reward` for partial credit. Trials without a finite reward count as incorrect. Tasks that produce code or files need no separate answer string. Team correctness follows the selector, with strict majority as fallback.
-2. `filter/clean_collab.py` rejects failed Trials, missing problems or answers in answer mode, malformed messages or tool pairs, missing dialogue, unfinished user turns, redacted content and three repeated assistant responses. A Trial fails on an agent exception or an unsuccessful agent outcome. A teammate’s failure alone leaves the Trial eligible. The relaxed collaboration rule keeps a correct agent with at least one successful board read, post or wait through Bash, even if the team answer was wrong. Use `--allow-no-board` for teams with other collaboration tools. The filter uses the same prefix-preserving TRL template resolution as SFT, requires a nonempty assistant mask and defaults to at most 131,072 templated tokens.
+2. `filter/clean_collab.py` rejects failed Trials, missing problems or answers in answer mode, malformed messages or tool pairs, missing dialogue, unfinished user turns, redacted content and three repeated assistant responses. A Trial fails on an agent exception or an unsuccessful agent outcome. A teammate’s failure alone leaves the Trial eligible. It keeps a correct agent with at least one successful board read, post or wait through Bash, even if the team answer was wrong. `grade.py` records `team_correct`, but this filter does not use it; the published FineSwarms-Math dataset also required team correctness, so rerunning the filter keeps more transcripts. Use `--allow-no-board` for teams with other collaboration tools. The filter uses the same prefix-preserving TRL template resolution as SFT, requires a nonempty assistant mask and defaults to at most 131,072 templated tokens.
 3. `to_messages.py` pairs tool calls and responses by ID. The training split contains `messages` and `tools`. Conversion and filtering use the same system prompt, tool schemas and tokenizer training template. Empty splits stop before publication. Use `--push` to publish a public dataset under your account. By default, `to_messages.py` publishes to `smol-swarm-sft` using the default configuration. Use `--dataset NAME` to change the dataset and `--config CONFIG` to name a configuration. To publish to an organization, pass `--dataset my-org/smol-swarm-sft`. This command chooses the dataset owner independently of the generation job. Inspect samples and data rights before uploading.
 
 ### Reference answers

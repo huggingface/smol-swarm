@@ -4,7 +4,7 @@ After [collecting Harbor traces and grading them](../data/README.md) and [traini
 
 ## Add a benchmark
 
-Copy a [team spec](specs/) and edit the task, model, serving configuration, prompts and tool settings. Specify at least two fixed agents with `agents.count` or `agents.roles`, a shared loop and a per-agent output budget. All arms use the shared checkpoint. Remove per-role `model` and `inference` overrides. Each team cell needs an isolated board, so the suite rejects a pre-deployed `resources.message_board.url`. Fit the board team on a single worker or omit the board and its tools for multi-worker teams. Adjust `workers.agents_per_worker` and `inference.max_working` accordingly. Keep final instructions usable by independent agents. For tasks without selectable answers, remove the selector. For artifact-only tasks, set `vote: false` in the benchmark entry to omit Vote@k from scoring, plots and CSVs. Voting defaults to enabled.
+Copy a [team spec](specs/) together with the `team.md` it loads by relative path, and edit the task, model, serving configuration, prompts and tool settings. Specify at least two fixed agents with `agents.count` or `agents.roles`, a shared loop and a per-agent output budget. All arms use the shared checkpoint. Remove per-role `model` and `inference` overrides. Each team cell needs an isolated board, so the suite rejects a pre-deployed `resources.message_board.url`. Fit the board team on a single worker or omit the board and its tools for multi-worker teams. Adjust `workers.agents_per_worker` and `inference.max_working` accordingly. Keep final instructions usable by independent agents. For tasks without selectable answers, remove the selector. For artifact-only tasks, set `vote: false` in the benchmark entry to omit Vote@k from scoring, plots and CSVs. Voting defaults to enabled.
 
 Add an entry under `benchmarks` in [benchmarks.yaml](benchmarks.yaml), or pass your own file with `--benchmarks` to both commands. An example for a local manifest follows. Replace the dataset, spec and task names with yours.
 
@@ -56,6 +56,8 @@ export JUDGE_BASE_URL=https://router.huggingface.co/v1
 export JUDGE_MODEL=deepseek-ai/DeepSeek-V4.1-Flash
 ```
 
+Keep `JUDGE_BASE_URL` exported in the shell where you run `run_eval_suite.py` too: the suite checks it before launching.
+
 In a sample of 250 structured answers requiring a judge, DeepSeek agreed with `gpt-5.6-luna` on 99.6% of the 243 cases with parseable verdicts in both answer orders (Cohen’s κ = 0.96). If DeepSeek is unavailable, set `JUDGE_MODEL` to [`moonshotai/Kimi-K3.1-Pro`](https://huggingface.co/moonshotai/Kimi-K3.1-Pro). Use the same judge for both checkpoints.
 
 ### Run the suite
@@ -68,9 +70,11 @@ The runner launches one swarm at a time. Each cell starts a GPU Job, so begin wi
 
 ```bash
 uv run python scripts/run_eval_suite.py --dry-run
-uv run python scripts/run_eval_suite.py --benchmark smallmath --resume
-uv run python scripts/run_eval_suite.py --benchmark smallmath --label sft --resume
+uv run python scripts/run_eval_suite.py --benchmark smallmath --limit 1 --resume
+uv run python scripts/run_eval_suite.py --benchmark smallmath --label sft --limit 1 --resume
 ```
+
+Drop `--limit 1` and keep `--resume` to run the remaining tasks.
 
 By default, `--resume` follows `main` and cannot detect a checkpoint replaced on that branch.
 

@@ -34,7 +34,7 @@ Live runs incur charges and publish datasets (including reference answers), reda
 
 ## Use your own tasks and model
 
-- Copy the [generation team](data/generate/team.yaml). Set `task.repo` to your Harbor dataset. The team reads from `main` by default. Set `model`, `inference.revision`, the serving parameters and team size. [Generate from a task list](data/README.md#generate), grade the recorded rewards and filter with the same tokenizer used for training.
+- Copy the [generation team](data/generate/team.yaml) together with its [team.md](data/generate/team.md), which the YAML loads by relative path. Set `task.repo` to your Harbor dataset. The team reads from `main` by default. Set `model`, `inference.revision`, the serving parameters and team size. [Generate from a task list](data/README.md#generate), grade the recorded rewards and filter with the same tokenizer used for training.
 - Copy [the SFT config](recipes/SmolSwarm-9B/sft/config.yaml) to `recipes/YourModel/sft/config.yaml`. Set `model_name_or_path`, `model_init_kwargs.revision`, the EOS token, context length, output paths and Hub ID. Disable `use_kernels` for unsupported models and set `attn_implementation: sdpa` where FlashAttention 4 is unsupported. Copy [the Accelerate config](recipes/accelerate_configs/fsdp2.yaml) and set the decoder layer class and GPU count for your model. Pass both paths to the launcher.
 - Add your held-out dataset and team spec to [benchmarks.yaml](evaluation/benchmarks.yaml). Use the [evaluation guide](evaluation/README.md) to run both checkpoints on the same tasks.
 
@@ -87,9 +87,9 @@ recipes/launch_sft.sh
 
 The default Job runs on eight H200s (a 3-epoch run takes roughly 2–3 hours, or ~13 B300 GPU-hours; the 48-hour Job timeout is just a safety ceiling). [FSDP2](recipes/accelerate_configs/fsdp2.yaml) shards the model and checkpoints activations. TRL trains on assistant tokens for three epochs with bf16, a global batch of 32 and a maximum length of 131,072 tokens.
 
-H200s use [FlashAttention 4](https://huggingface.co/kernels/kernels-community/flash-attn4). On RTX PRO 6000, set `attn_implementation: sdpa` under `model_init_kwargs`. For four GPUs, set `num_processes: 4` in the Accelerate config and `gradient_accumulation_steps: 8` in the recipe to keep the same global batch.
+H200s use [FlashAttention 4](https://huggingface.co/kernels/kernels-community/flash-attn4). On RTX PRO 6000, set `attn_implementation: sdpa` under `model_init_kwargs`. For four GPUs, set `num_processes: 4` in the Accelerate config and `gradient_accumulation_steps: 8` in the recipe to keep the same global batch. The launcher ships committed files from `HEAD`, so pass edited configs with `--config` and `--accelerate-config` (or commit them first); uncommitted edits to the default files are ignored.
 
-For a single GPU without FSDP2, reduce `max_length` (for example, to 4,096) and set `activation_checkpointing: true`. If using the older `gradient_checkpointing: true` alias, remove `activation_checkpointing` from the recipe because it takes precedence.
+For a single GPU, the launcher still defaults to the 8-process FSDP2 config and the repo ships no single-GPU one, so pass your own with `--accelerate-config` and set `FLAVOR=h200`. Reduce `max_length` (for example, to 4,096) and set `activation_checkpointing: true`. If using the older `gradient_checkpointing: true` alias, remove `activation_checkpointing` from the recipe because it takes precedence.
 
 The Job saves one final model with its tokenizer and vision processors. Training and the saved checkpoint use TRL’s prefix-preserving chat template unless you set `chat_template_path` in the SFT config. There are no intermediate recovery checkpoints. FSDP2 can gather fp32 parameters even with bf16 compute, so allow about 36 GB for the final weights plus space for the model cache and training data.
 
